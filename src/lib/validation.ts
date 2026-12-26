@@ -4,7 +4,7 @@ import { J, query, tx } from "./db";
 import { completeJson, UNTRUSTED } from "./ai";
 import { task, type Handler, type Task } from "./jobs";
 import { CHECKS, guardCheck, validationVerdict, type CheckEvidence, type CheckResult } from "./checks";
-import { ADVERSE, getSupplier, isAdverse, jobSources, onSite, siteFacts, yearsSince, type Source, type Supplier } from "./research";
+import { ADVERSE, getSupplier, isAdverse, jobSources, onSite, siteFacts, withoutBoilerplate, yearsSince, type Source, type Supplier } from "./research";
 import { claimFor } from "./screening";
 import { quoteFound } from "./html";
 import { countryCode, countryName, EMBARGOED, HIGH_RISK } from "./countries";
@@ -57,7 +57,7 @@ export function ruleChecks(s: Supplier, src: Source[], st: any, requested: strin
     : mk(5, "UNVERIFIED", "No independent record of the company's history was found."));
   out.push(mk(6, "UNVERIFIED", st.searched ? "No clear independent reviews were identified." : "Web search was not available."));
   const adverse = hits.filter(isAdverse), topicRan = (st.topics ?? []).includes("adverse");
-  out.push(adverse.length ? mk(7, "WARNING", `${adverse.length} page(s) mention this company together with complaint or fraud terms. They may be unrelated, so read them.`, "Low", adverse.slice(0, 5).map((a) => ev(a, (`${a.title}. ${a.content}`.match(new RegExp(`[^.]{0,120}${ADVERSE.source}[^.]{0,120}`, "i"))?.[0] ?? a.title ?? "").trim(), d)))
+  out.push(adverse.length ? mk(7, "WARNING", `${adverse.length} page(s) mention this company together with complaint or fraud terms. They may be unrelated, so read them.`, "Low", adverse.slice(0, 5).map((a) => ev(a, (withoutBoilerplate(a).match(new RegExp(`[^.]{0,120}${ADVERSE.source}[^.]{0,120}`, "i"))?.[0] ?? a.title ?? "").trim(), d)))
     : topicRan ? mk(7, "LIKELY", "No complaint or fraud reports naming this company appeared in the searches run. This is not proof that none exist.", "Low")
     : mk(7, "UNVERIFIED", "Web search was not available, so complaints were not checked."));
   out.push(!f.site.length ? mk(8, "UNVERIFIED", "The website could not be read.")

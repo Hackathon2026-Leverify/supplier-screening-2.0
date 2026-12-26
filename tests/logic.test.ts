@@ -133,3 +133,18 @@ describe("access", () => {
 describe("company names with an ampersand", () => {
   it("match either spelling", () => { for (const t of ["Phillips Pet Food & Supplies", "Phillips Pet Food and Supplies"]) expect(flatten(t)).toBe(tokens("Phillips Pet Food & Supplies").join(" ")); });
 });
+
+import { routes } from "@/lib/assistant";
+it("does not mistake directory small print for a complaint", () => {
+  const bbb = "BBB does not verify the accuracy of information. [...] When considering complaint information, please consider the company's size and volume of transactions. Note that the nature of complaints and a company\u2019s responses to them are often more important than the number of complaints. BBB Business Profiles generally cover a three-year reporting period.";
+  expect(isAdverse({ title: "Acme | BBB Business Profile", content: bbb })).toBe(false);
+  expect(isAdverse({ title: "Acme", content: "File a Complaint. Leave a Review." })).toBe(false);
+  expect(isAdverse({ title: "Acme", content: bbb + " 14 complaints closed in the last 3 years." })).toBe(true);
+  expect(isAdverse({ title: "Acme sued by distributor", content: bbb })).toBe(true);
+});
+it("answers every part of a question without AI", () => {
+  expect(routes("Which suppliers have the highest credibility scores, and what are their main risks?").map(([x]) => x)).toEqual(["search_suppliers", "risk_overview"]);
+  expect(routes("What are the biggest risks?").map(([x]) => x)).toEqual(["risk_overview"]);
+  expect(routes("Hello").map(([x]) => x)).toEqual(["database_summary"]);
+  expect(routes("Which suppliers carry health and beauty brands?").length).toBe(1);
+});

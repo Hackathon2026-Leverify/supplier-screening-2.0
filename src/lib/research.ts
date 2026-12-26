@@ -26,7 +26,10 @@ export function identifies(hit: Hit, s: Pick<Supplier, "name" | "domain">) {
 }
 export const ADVERSE = /\b(scam|fraud(ulent)?|counterfeit|fake products?|lawsuit|sued|ripoff|rip-off|complaints?|never (received|delivered)|beware|warning letter|indict\w*|convicted)\b/i;
 const NEGATED = /\b(no|not a|zero|without|0)\s+(\w+\s+){0,2}(scams?|frauds?|complaints?|lawsuits?)\b/i;
-export const isAdverse = (h: { title?: string | null; content: string }) => { const t = `${h.title ?? ""} ${h.content}`; return ADVERSE.test(t.replace(new RegExp(NEGATED, "gi"), " ")); };
+/** Standard wording that directories such as BBB print on every profile, and links that invite complaints. It says nothing about the company. */
+const BOILERPLATE = /(?:when considering complaint information|(?:please )?note that the nature of complaints|the nature of complaints and)[^.]*\.?|\b(?:file|submit|leave|make|start) (?:a|your) (?:complaint|review)(?: or (?:a )?(?:complaint|review))?\b|\bcomplaints? (?:process|department|procedure|policy|form)\b/gi;
+export const withoutBoilerplate = (h: { title?: string | null; content: string }) => `${h.title ?? ""}. ${h.content}`.replace(BOILERPLATE, " ");
+export const isAdverse = (h: { title?: string | null; content: string }) => ADVERSE.test(withoutBoilerplate(h).replace(new RegExp(NEGATED, "gi"), " "));
 
 /** Block pages often arrive as a normal 200 response after a redirect. */
 export const isRefusal = (url: string, title: string, text: string) => /access-?_?denied|forbidden|captcha|\/blocked|challenge/i.test(new URL(url).pathname) || /^(access denied|forbidden|403\b|just a moment|attention required|are you (a )?(human|robot)|security check|pardon our interruption)/i.test(title.trim()) || (text.length < 1500 && /verify (that )?you are (a )?human|unusual traffic|enable javascript and cookies to continue|you don.t have permission to access/i.test(text));

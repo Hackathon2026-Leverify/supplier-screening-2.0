@@ -96,10 +96,16 @@ export function route(q: string): [string, any] {
   if (carry && /supplier/.test(t)) return ["search_suppliers", { brand_or_category: carry.replace(/s$/, "") }];
   return ["database_summary", {}];
 }
+/** Splits a question such as "which …, and what …" so that each part gets its own stored query. */
+export function routes(q: string): [string, any][] {
+  const all = [...new Map(q.split(/[,;?]?\s+and\s+(?=(?:what|which|who|how|why|show|list)\b)|\?\s+(?=\S)/i).map(route).map((r) => [JSON.stringify(r), r])).values()];
+  const known = all.filter(([t]) => t !== "database_summary");
+  return (known.length ? known : all).slice(0, 3);
+}
 export async function answer(user: { id: string; role: Role }, question: string): Promise<{ content: string; records: Rec[] }> {
   if (!can(user.role, "assistant")) throw new Error("Not allowed");
   const seen = new Map<string, Rec>(), keep = (r: Rec[]) => r.forEach((x) => seen.set(x.href, x));
-  const direct = async (note: string) => { const [t, a] = route(question), r = await TOOLS[t].run(a); keep(r.records); return { content: `${r.text}\n\n_${note}_`, records: [...seen.values()] }; };
+  const direct = async (note: string) => { const texts: string[] = []; for (const [t, a] of routes(question)) { const r = await TOOLS[t].run(a); keep(r.records); texts.push(r.text); } return { content: `${texts.join("\n\n")}\n\n_${note}_`, records: [...seen.values()] }; };
   const ai = await getProvider();
   if (!ai) return direct("Answered directly from the database. Add an AI key in Settings for free-form questions.");
   const history = (await query<{ role: "user" | "assistant"; content: string }>("select role,content from assistant_messages where user_id=$1 order by created_at desc limit 6", [user.id])).reverse();
