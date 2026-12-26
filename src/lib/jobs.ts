@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { J, one, query } from "./db";
+import { isServerless, J, one, query } from "./db";
 import { RetryLater, Unavailable } from "./ai";
 
 export type TaskStatus = "pending" | "running" | "done" | "failed" | "skipped";
@@ -10,7 +10,7 @@ export type Handler = (ctx: Ctx, input: any) => Promise<void>;
 export const task = (type: string, stage: string, label: string, input?: any, critical = false): Task => ({ id: crypto.randomUUID(), type, stage, label, status: "pending", input, attempts: 0, waits: 0, critical });
 
 const LEASE = 120;
-export const isServerless = () => !!(process.env.VERCEL || process.env.NETLIFY || process.env.WORKER_MODE === "serverless");
+export { isServerless };
 
 async function save(job: Job, extra = "", params: unknown[] = []) {
   // The lease token stops a cancelled or reclaimed job from being overwritten.
