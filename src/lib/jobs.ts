@@ -62,6 +62,8 @@ async function handlers() {
   const [{ screeningHandlers }, { validationHandlers }] = await Promise.all([import("./screening"), import("./validation")]);
   return { ...screeningHandlers, ...validationHandlers };
 }
+/** Pauses longer than this are left to the five-minute schedule. */
+const MAX_WAIT = 300;
 /** Works through queued jobs until the time budget runs out. Used by cron and after-response hooks. */
 export async function tick(budgetMs = 30000, wait = false) {
   const end = Date.now() + budgetMs, h = await handlers();
@@ -69,8 +71,9 @@ export async function tick(budgetMs = 30000, wait = false) {
     const job = await claim();
     if (job) { await runJob(job, h, end); continue; }
     const s = wait ? await nextDue() : null;
-    if (s === null || Date.now() + s * 1000 > end) break;
-    await new Promise((r) => setTimeout(r, s * 1000 + 200));
+    if (s === null || s > MAX_WAIT) break;
+    // Sleep through a long pause as well. Leaving early would hand over at once, again and again.
+    await new Promise((r) => setTimeout(r, Math.min(s * 1000 + 200, Math.max(0, end - Date.now()))));
   }
 }
 /** Seconds until the next unfinished job that no worker holds may run, or null. */
@@ -79,10 +82,13 @@ export async function nextDue() {
   return s === null ? null : Math.max(0, s);
 }
 /** Serverless hosts stop functions after a minute, so each run hands over to a fresh one until no work is due soon. */
-export async function runAndHandOver() {
-  await tick(30000, true);
+export async function runAndHandOver(budgetMs = 30000) {
+  const started = Date.now();
+  await tick(budgetMs, true);
+  // Never restart in quick succession, whatever the reason for finishing early.
+  if (Date.now() - started < budgetMs / 2) return;
   const s = await nextDue(), host = process.env.URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL && `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`);
-  if (s === null || s > 300 || !host || !process.env.CRON_SECRET) return;
+  if (s === null || s > MAX_WAIT || !host || !process.env.CRON_SECRET) return;
   await fetch(`${host}/api/cron/worker`, { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` }, signal: AbortSignal.timeout(15000) });
 }
 /** `follow` keeps going with no page open. Status polling leaves it off so it cannot start many workers. */
