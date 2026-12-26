@@ -3,7 +3,7 @@ import { z } from "zod";
 import { J, query, tx } from "./db";
 import { BACKUP_NOTE, completeJson, UNTRUSTED } from "./ai";
 import { task, type Handler, type Task } from "./jobs";
-import { CHECKS, guardCheck, validationVerdict, type CheckEvidence, type CheckResult } from "./checks";
+import { CHECKS, guardCheck, streets, validationVerdict, type CheckEvidence, type CheckResult } from "./checks";
 import { ADVERSE, getSupplier, isAdverse, jobSources, onSite, ownSite, siteFacts, withoutBoilerplate, yearsSince, type Source, type Supplier } from "./research";
 import { claimFor } from "./screening";
 import { quoteFound } from "./html";
@@ -125,6 +125,7 @@ export const validationHandlers: Record<string, Handler> = {
     let left = 11000; const used: Source[] = [], text: string[] = [];
     for (const x of src) { const c = x.content.slice(0, x.source_type === "supplier_site" ? 1500 : 700); if ((left -= c.length + 150) < 0) break; used.push(x); text.push(`<source id="${used.length}" url="${x.url}" own_site="${ownSite(x.url, s)}">\n${x.title ?? ""}\n${c}\n</source>`); }
     const brands = (await query<{ name: string }>("select name from supplier_brands where supplier_id=$1 order by name", [s.id])).map((x) => x.name), portfolio = brands.slice(0, 25), address = siteFacts(all, s).address?.quote;
+    const otherStreets = n.includes(2) || n.includes(10) ? all.filter((x) => x.source_type === "search_result" && x.meta.match && !ownSite(x.url, s)).flatMap((x) => streets(x.content).map((street) => ({ street, host: new URL(x.url).hostname }))) : [];
     let backup = false;
     const r = await completeJson(aiSchema, { operation: "validation analysis", jobId: ctx.job.id, onBackup: () => { backup = true; ctx.limit(BACKUP_NOTE); }, maxTokens: 3000, messages: [
       { role: "system", content: `You are a cautious due diligence analyst. ${UNTRUSTED} A supplier's own claims are not independent evidence. Use UNVERIFIED when evidence is missing. Use FAILED only for serious problems proven by the sources, and make sure each source is about this exact company and not one with a similar name.` },
@@ -133,7 +134,7 @@ export const validationHandlers: Record<string, Handler> = {
     for (const c of r.checks) {
       if (!open.includes(c.number)) continue;
       const evidence = c.evidence.flatMap((e) => { const x = used[e.source - 1]; return x && (x.source_type !== "search_result" || x.meta.match) && quoteFound(e.quote, `${x.title ?? ""}\n${x.content}`) ? [ev(x, e.quote, s)] : []; });
-      const g = guardCheck({ number: c.number, status: c.status, explanation: c.explanation, confidence: backup && c.confidence === "High" ? "Medium" : c.confidence, evidence, action: c.recommended_action || CHECKS[c.number - 1].action }, { brands, requested: ctx.state.requested ?? [], address });
+      const g = guardCheck({ number: c.number, status: c.status, explanation: c.explanation, confidence: backup && c.confidence === "High" ? "Medium" : c.confidence, evidence, action: c.recommended_action || CHECKS[c.number - 1].action }, { brands, requested: ctx.state.requested ?? [], address, otherStreets });
       // An inconclusive AI answer never erases a finding already supported by records.
       if (g.status === "UNVERIFIED" && results[c.number - 1].status !== "UNVERIFIED") continue;
       if (g.status === "UNVERIFIED" && !g.evidence.length) continue;

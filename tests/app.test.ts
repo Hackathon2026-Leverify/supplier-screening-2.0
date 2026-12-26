@@ -132,6 +132,8 @@ describe("assistant", () => {
     vi.stubGlobal("fetch", async () => reply({ content: "Supplier Fakeco is best" })); expect((await answer(u, "best supplier?")).content).not.toContain("Fakeco");
     let sent: any; vi.stubGlobal("fetch", async (_: any, o: any) => { sent = JSON.parse(o.body); return reply({ content: "Harbor has the best score." }); }); expect((await answer(u, "best supplier?")).content).toBe("Harbor has the best score."); expect(sent.messages.at(-1).role).toBe("tool"); expect(sent.messages.at(-1).content).toContain("Harbor");
     vi.stubGlobal("fetch", async () => (n++ ? reply({ content: "Harbor has one brand." }) : reply({ content: null, tool_calls: [{ id: "1", type: "function", function: { name: "search_suppliers", arguments: '{"sort":"score","evil":"x"}' } }] }))); const ok = await answer(u, "best supplier?"); expect(ok.content).toBe("Harbor has one brand."); expect(ok.records.length).toBe(1);
+    let tries = 0; vi.stubGlobal("fetch", async () => (++tries < 3 ? new Response("Parsing failed", { status: 400 }) : reply({ content: "Harbor has the best score." }))); expect((await answer(u, "best supplier?")).content).toBe("Harbor has the best score."); expect(tries).toBe(3);
+    tries = 0; vi.stubGlobal("fetch", async () => { tries++; return new Response("Parsing failed {}", { status: 400 }); }); const bad = await answer(u, "best supplier?"); expect(tries).toBe(3); expect(bad.content).toContain("Harbor"); expect(bad.content).not.toContain("400");
     vi.stubGlobal("fetch", async () => new Response("no", { status: 401 })); expect((await answer(u, "best supplier?")).content).toMatch(/rejected the API key/); vi.unstubAllGlobals(); delete process.env.AI_API_KEY;
   });
 });

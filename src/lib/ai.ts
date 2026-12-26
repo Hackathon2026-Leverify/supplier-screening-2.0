@@ -12,7 +12,7 @@ export class AnswerTooLong extends Error { constructor() { super("The AI answer 
 
 export type Msg = { role: "system" | "user" | "assistant" | "tool"; content: string | null; tool_calls?: ToolCall[]; tool_call_id?: string };
 export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
-type Options = { messages: Msg[]; maxTokens?: number; operation: string; jobId?: string | null; responseFormat?: unknown; tools?: unknown[]; timeout?: number;
+type Options = { messages: Msg[]; maxTokens?: number; operation: string; jobId?: string | null; responseFormat?: unknown; tools?: unknown[]; timeout?: number; temperature?: number;
   /** Called when the backup model gave the answer, so that reports can say so. */ onBackup?: () => void;
   /** Someone is waiting for the answer: use the backup even for a short pause. */ interactive?: boolean };
 
@@ -34,7 +34,7 @@ class OpenAICompatible implements AIProvider {
         method: "POST", signal: AbortSignal.timeout(o.timeout ?? 45000),
         headers: { authorization: `Bearer ${this.key}`, "content-type": "application/json" },
         body: JSON.stringify({
-          model: this.model, messages: o.messages, temperature: 0.1, max_completion_tokens: o.maxTokens ?? 2500,
+          model: this.model, messages: o.messages, temperature: o.temperature ?? 0.1, max_completion_tokens: o.maxTokens ?? 2500,
           ...(this.model.includes("gpt-oss") ? { reasoning_effort: "low" } : {}),
           ...(o.responseFormat ? { response_format: o.responseFormat } : {}), ...(o.tools ? { tools: o.tools, tool_choice: "auto" } : {}),
         }),

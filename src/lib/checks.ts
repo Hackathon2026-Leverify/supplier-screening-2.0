@@ -45,7 +45,7 @@ const TERRITORY = /\b(territor\w+|united states|u\.s\.a?\.?|usa?|north america|n
 const STREET = /\b(\d{1,6}(?:-\d+)?)\s+((?:[A-Za-z0-9.'-]+\s+){0,4}?[A-Za-z0-9.'-]+)\s+(?:street|st|avenue|ave|boulevard|blvd|road|rd|drive|dr|court|ct|lane|ln|way|parkway|pkwy|highway|hwy|place|pl|plaza|circle|cir|terrace|ter|square|sq)\b/gi;
 const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 export const streets = (s: string) => [...s.matchAll(STREET)].map((m) => `${m[1]} ${m[2]}`.toLowerCase().replace(/[.']/g, ""));
-export type GuardFacts = { brands?: string[]; requested?: string[]; address?: string | null };
+export type GuardFacts = { brands?: string[]; requested?: string[]; address?: string | null; /** Street addresses in every independent source, whether or not the AI quoted them. */ otherStreets?: { street: string; host: string }[] };
 /** What each check really needs. An AI tends to call a plausible page proof, so the rules here decide, not the AI. */
 function limit(r: CheckResult, f: GuardFacts): CheckResult {
   if (r.status !== "VERIFIED" && r.status !== "LIKELY") return r;
@@ -58,6 +58,8 @@ function limit(r: CheckResult, f: GuardFacts): CheckResult {
     case 2: {
       const found = [...new Set(ind.flatMap((e) => streets(e.quote)))], own = streets(f.address ?? "")[0], all = [...new Set([...found, ...(own ? [own] : [])])];
       if (all.length > 1) return none(`Sources give different street addresses (${all.slice(0, 3).join("; ")}). Find out which one is current.`);
+      const other = (f.otherStreets ?? []).find((x) => !all.includes(x.street));
+      if (other && all.length) return { ...likely(""), status: "LIKELY", confidence: "Low", explanation: `Sources support ${all[0]}, but ${other.host} lists ${other.street}. Find out which one is current.` };
       return found.length && own ? r : likely("No independent source confirms the exact street address on the website.");
     }
     case 6: {
@@ -65,7 +67,11 @@ function limit(r: CheckResult, f: GuardFacts): CheckResult {
       return e.length ? { ...likely("Reviews can be selective."), evidence: e } : none("Only employee reviews were found. They say nothing about the company as a supplier.");
     }
     case 7: return likely("Finding no complaints does not prove that none exist.");
-    case 10: return new Set(ind.map(host)).size >= 2 ? r : likely("Only one independent profile was compared.");
+    case 10: {
+      const listed = [...new Set((f.otherStreets ?? []).map((x) => x.street))];
+      if (listed.length > 1) return none(`Public sources list different street addresses (${listed.slice(0, 3).join("; ")}), so the profiles do not fully agree.`);
+      return new Set(ind.map(host)).size >= 2 ? r : likely("Only one independent profile was compared.");
+    }
     case 11: case 12: case 13: case 14: {
       const list = (r.number === 11 ? f.requested : [...(f.requested ?? []), ...(f.brands ?? [])]) ?? [];
       const proof = ind.filter((e) => AUTHORIZED.test(said(e)) && list.some((b) => squash(b).length > 2 && squash(said(e)).includes(squash(b))) && (r.number !== 14 || TERRITORY.test(said(e))));

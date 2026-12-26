@@ -1,5 +1,5 @@
 import { query } from "./db";
-import { getProvider, RetryLater, type Msg } from "./ai";
+import { getProvider, RetryLater, Unavailable, type Msg } from "./ai";
 import { dashboard, evaluations, listMatches, listSuppliers, listWanted, supplierDetail } from "./queries";
 import { CHECKS } from "./checks";
 import { can, type Role } from "./permissions";
@@ -153,8 +153,13 @@ export async function answer(user: { id: string; role: Role }, question: string)
     const first = (await plan(question)).slice(0, 2), id = (i: number) => `first_${i}`;
     msgs.push({ role: "assistant", content: null, tool_calls: first.map(([name, a], i) => ({ id: id(i), type: "function" as const, function: { name, arguments: JSON.stringify(a) } })) });
     for (const [i, [name, a]] of first.entries()) { const r = await TOOLS[name].run(a); keep(r.records); msgs.push({ role: "tool", tool_call_id: id(i), content: JSON.stringify(r.data).slice(0, 9000 / first.length) }); }
-    for (let i = 0; i < 4; i++) {
-      const m = await ai.complete({ messages: msgs, tools, operation: "assistant", maxTokens: 1500, interactive: true, onBackup: () => { backup = true; } });
+    for (let i = 0, garbled = 0; i < 4; i++) {
+      const m = await ai.complete({ messages: msgs, tools, temperature: garbled ? 0.5 : 0.1, operation: "assistant", maxTokens: 1500, interactive: true, onBackup: () => { backup = true; } }).catch((e: Error) => {
+        // Models sometimes write a reply the provider cannot parse. Asking again usually works.
+        if (/returned 400/.test(e.message) && garbled++ < 2) return null;
+        throw e;
+      });
+      if (!m) { i--; continue; }
       if (!m.tool_calls?.length) { if (!m.content || !(used || grounded(m.content))) break; return { content: backup ? `${m.content}\n\n_Answered with the smaller backup AI model, because the main one has reached its limit._` : m.content, records: [...seen.values()].slice(0, 14) }; }
       msgs.push(m);
       for (const c of m.tool_calls) {
@@ -168,6 +173,6 @@ export async function answer(user: { id: string; role: Role }, question: string)
       }
     }
     return direct("The AI gave no answer based on records, so this comes directly from the database.");
-  } catch (e) { return direct(e instanceof RetryLater ? `The AI provider is rate limited for about ${e.seconds} seconds, so this comes directly from the database.` : `AI was not available (${(e as Error).message.slice(0, 140)}). This comes directly from the database.`); }
+  } catch (e) { return direct(e instanceof RetryLater ? `The AI provider is rate limited for about ${e.seconds} seconds, so this comes directly from the database.` : `${e instanceof Unavailable ? `AI was not available (${e.message.slice(0, 140)}).` : "The AI could not finish this answer."} This comes directly from the database.`); }
 }
 export const recentMessages = (userId: string) => query("select id,role,content,records from (select * from assistant_messages where user_id=$1 order by created_at desc limit 40) x order by created_at", [userId]);
