@@ -91,10 +91,36 @@ export async function runAndHandOver(budgetMs = 30000) {
   if (s === null || s > MAX_WAIT || !host || !process.env.CRON_SECRET) return;
   await fetch(`${host}/api/cron/worker`, { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` }, signal: AbortSignal.timeout(15000) });
 }
-/** `follow` keeps going with no page open. Status polling leaves it off so it cannot start many workers. */
-export function kick(follow = false) {
+/** Seconds until there may be work again. A job another worker holds counts as due soon, since that worker may stop part-way. */
+async function nextWork() {
+  const s = (await one<{ s: number | null }>("select extract(epoch from min(case when lease_until>now() then now()+interval '10 seconds' else run_after end)-now())::float8 s from research_jobs where status in ('QUEUED','RUNNING')"))?.s ?? null;
+  return s === null || s > MAX_WAIT ? null : Math.max(0, s);
+}
+/** One driver at a time: the lock is renewed by every step and lapses if a driver dies. */
+const holdLock = async (id: string) => !!(await one(`insert into application_settings(key,value) values('worker_lock',$1::jsonb)
+  on conflict(key) do update set value=excluded.value,updated_at=now() where application_settings.value=excluded.value or application_settings.updated_at<now()-interval '150 seconds' returning key`, [J(id)]));
+/** One step for the Netlify background driver. Answers with the seconds to sleep before the next step, or null to stop. */
+export async function step(id: string, budgetMs = 20000): Promise<number | null> {
+  if (!(await holdLock(id))) return null;
+  await tick(budgetMs);
+  const s = await nextWork();
+  if (s !== null) return Math.min(s, 20);
+  await query("delete from application_settings where key='worker_lock' and value=$1::jsonb", [J(id)]);
+  // A scan started just before the lock was released would have been turned away, so look once more.
+  return (await nextWork()) === null ? null : 0;
+}
+/** Netlify stops short functions that keep calling themselves, so a background function drives the work there. */
+async function follow() {
+  if (process.env.VERCEL || !process.env.URL || !process.env.CRON_SECRET) return runAndHandOver();
+  const r = await fetch(`${process.env.URL}/.netlify/functions/research-driver`, { method: "POST", headers: { authorization: `Bearer ${process.env.CRON_SECRET}` }, signal: AbortSignal.timeout(15000) }).catch(() => null);
+  if (r?.ok) return;
+  console.error("Worker: the background driver did not start", r?.status ?? "");
+  await tick();
+}
+/** `keepGoing` carries on with no page open. Status polling leaves it off so it cannot start many workers. */
+export function kick(keepGoing = false) {
   if (!isServerless()) return;
-  import("next/server").then(({ after }) => after(() => (follow ? runAndHandOver() : tick()).catch((e) => console.error("Worker:", e)))).catch(() => {});
+  import("next/server").then(({ after }) => after(() => (keepGoing ? follow() : tick()).catch((e) => console.error("Worker:", e)))).catch(() => {});
 }
 const g = globalThis as unknown as { __sihWorker?: boolean };
 export function startWorker() {

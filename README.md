@@ -26,7 +26,7 @@ Tables are created on first start. To move data between databases, use **Setting
 
 ### Background research
 
-On a normal server (`npm run build`, then `npm start`) a worker runs inside the app. On Netlify, a scan starts straight away and each short run hands over to the next until it finishes, with no page open. `netlify/functions/research-worker.mjs` checks every five minutes for anything left over.
+On a normal server (`npm run build`, then `npm start`) a worker runs inside the app. On Netlify, starting a scan starts the background function `netlify/functions/research-driver.mjs`, which keeps it going with no page open for up to 15 minutes. `netlify/functions/research-worker.mjs` starts it again every five minutes in case work remains.
 
 Vercel also works. `vercel.json` checks once a day, which every Vercel plan allows.
 
