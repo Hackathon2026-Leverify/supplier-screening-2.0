@@ -1,0 +1,132 @@
+import { describe, expect, it } from "vitest";
+import { compareBrands, distance, BrandIndex, normalizeBrand } from "@/lib/matching";
+import { emptyFacts, scoreBrand, scoreCredibility, supplierVerdict, type BrandInput } from "@/lib/scoring";
+import { CHECKS, guardCheck, validationVerdict, type CheckStatus } from "@/lib/checks";
+import { checkUrl, isPublicIp, robotsAllows, normalizeWebsite } from "@/lib/net";
+import { brandsFromPage, parseHtml, quoteFound } from "@/lib/html";
+import { can, ROLES } from "@/lib/permissions";
+import { decrypt, encrypt, hashPassword, verifyPassword } from "@/lib/crypto";
+import { verifyQuote, claimFor } from "@/lib/screening";
+import { isAdverse, identifies, isRefusal } from "@/lib/research";
+
+const T = { goThreshold: 70, conditionalThreshold: 40 };
+const input = (o: Partial<BrandInput> = {}): BrandInput => ({ brand: "Acme", facts: emptyFacts(), wish: null, wantedCategories: ["Tools"], wishlistSize: 5, strategy: "", productCount: 0, mentions: 1, supplierCountry: "United States", supplierType: "Distributor", credibility: 7, conflicts: [], ...o });
+const e = { quote: "Authorized distributor of Acme in the United States", url: "https://x.com/a" };
+
+describe("matching", () => {
+  const m = (a: string, b: string, aliases: string[] = []) => compareBrands({ name: a, aliases }, b)?.type ?? null;
+  it("classifies matches", () => {
+    expect(m("Black & Decker", "BLACK AND DECKER")).toBe("EXACT");
+    expect(m("Dr. Bronner's", "Dr Bronners")).toBe("EXACT");
+    expect(m("Acme Inc.", "Acme")).toBe("EXACT");
+    expect(m("Rubbermaid", "Rubermaid")).toBe("SPELLING_VARIATION");
+    expect(m("Procter & Gamble", "P&G", ["P&G"])).toBe("ALTERNATIVE_NAME");
+    expect(m("Nike", "Nile")).toBe("POSSIBLE_FALSE_MATCH");
+    expect(m("Apple", "Apple Valley")).toBe("POSSIBLE_FALSE_MATCH");
+    expect(m("Studio 54", "Studio 64")).not.toBe("SPELLING_VARIATION");
+    expect(m("Bosch", "Makita")).toBeNull();
+    expect(normalizeBrand("株式会社")).not.toBe("");
+  });
+  it("measures edits", () => { expect(distance("abcd", "abdc")).toBe(1); expect(distance("kitten", "sitting")).toBe(3); expect(distance("abc", "abc", 1)).toBe(0); expect(distance("abcdef", "uvwxyz", 1)).toBe(2); });
+  it("index finds everything a full comparison finds", () => {
+    const names = ["Rubbermaid", "Rubermaid", "Rubbermiad", "Black Decker", "Black & Decker", "Nike", "Nile", "Mike", "Apple", "Apple Valley", "KitchenAid", "Kitchen Aid", "Kitchenade", "Hamilton Beach", "Hamliton Beach", "Energizer", "Energiser", "Duracell", "Duracel", "3M", "Scotch", "Scotch Brite", "Oxo", "Oxa"];
+    const items = names.map((name) => ({ name })), ix = new BrandIndex(items);
+    for (const n of names) expect(new Set(ix.find({ name: n }).map((x) => x.item.name)), n).toEqual(new Set(names.filter((x) => compareBrands({ name: n }, x))));
+  });
+  it("handles 1,000 wishlist brands against 20,000 supplier brands", () => {
+    const w = (i: number) => (i * 2654435761 % 4294967296).toString(36).replace(/\d/g, (d) => "bcdfghjklm"[+d]) + "or";
+    const ix = new BrandIndex(Array.from({ length: 20000 }, (_, i) => ({ name: w(i + 1) }))), t = Date.now();
+    let n = 0; for (let i = 0; i < 1000; i++) n += ix.find({ name: w(i * 20 + 1) }).filter((x) => x.match.type === "EXACT").length;
+    expect(n).toBe(1000); expect(Date.now() - t).toBeLessThan(6000);
+  });
+});
+describe("scoring", () => {
+  it("dimension maxima are 30/20/20/20/10 and totals add up", () => {
+    const s = scoreBrand(input(), T);
+    expect(Object.values(s.dimensions).map((d) => d.max)).toEqual([30, 20, 20, 20, 10]);
+    for (const c of [input(), input({ supplierCountry: "China" }), input({ wish: { matchType: "EXACT", confidence: 100, priority: "High" }, credibility: 10, productCount: 50, facts: { ...emptyFacts(), electrical: "no", authorizationEvidence: e, usRightsEvidence: e, usMarketEvidence: e, standardsEvidence: e, usVariantEvidence: e, category: "Tools", classifiedBy: "ai" } })]) {
+      const r = scoreBrand(c, T); expect(r.total).toBeCloseTo(Object.values(r.dimensions).reduce((a, d) => a + d.score, 0), 1);
+      for (const d of Object.values(r.dimensions)) for (const p of d.parts) { expect(p.points).toBeLessThanOrEqual(p.max); expect(p.reason.length).toBeGreaterThan(5); }
+    }
+  });
+  it("needs authorization evidence for GO", () => {
+    const strong = { wish: { matchType: "EXACT", confidence: 100, priority: "High" as const }, credibility: 9, productCount: 40 };
+    const f = { ...emptyFacts(), category: "Hand tools", electrical: "no" as const, usMarketEvidence: e, standardsEvidence: e, usVariantEvidence: e, classifiedBy: "ai" as const };
+    const without = scoreBrand(input({ ...strong, facts: f }), T);
+    expect(without.total).toBeGreaterThan(70); expect(without.verdict).toBe("CONDITIONAL");
+    expect(scoreBrand(input({ ...strong, facts: { ...f, authorizationEvidence: e, usRightsEvidence: e } }), T).verdict).toBe("GO");
+  });
+  it("blocks 240V-only goods and embargoed countries, and never claims a brand is ungated", () => {
+    expect(scoreBrand(input({ facts: { ...emptyFacts(), electrical: "yes", voltage: "220-240V", voltageEvidence: { quote: "230V", url: "https://x.com" } } }), T).verdict).toBe("NO-GO");
+    expect(scoreBrand(input({ supplierCountry: "Iran" }), T).verdict).toBe("NO-GO");
+    const g = scoreBrand(input(), T).dimensions.amazon.parts.find((p) => p.label === "Brand gating")!;
+    expect(g.status).toBe("unverified"); expect(g.points).toBeLessThan(g.max);
+  });
+  it("credibility tops out at 10 and is low with no evidence", () => {
+    const best = { reachable: true, https: true, pages: 9, nameOnSite: true, emailOnDomain: true, freeEmailOnly: false, phone: true, address: true, registry: "match" as const, domainYears: 20, foundedYear: 1990, independentHits: 9, profileHits: 3, adverseHits: 0, searched: true, documents: true, policies: true, countryConflict: false };
+    expect(scoreCredibility(best).score).toBe(10); expect(scoreCredibility(best).parts.reduce((a, p) => a + p.max, 0)).toBeCloseTo(10);
+    expect(scoreCredibility({ ...best, reachable: false, https: false, pages: 0, nameOnSite: false, emailOnDomain: false, phone: false, address: false, registry: "none", domainYears: null, foundedYear: null, independentHits: 0, profileHits: 0, searched: false, documents: false, policies: false }).score).toBeLessThan(1);
+  });
+  it("does not reject a supplier only because no brands were found", () => expect(supplierVerdict([], 5, 0, "Canada", T).verdict).toBe("CONDITIONAL"));
+});
+describe("validation verdict", () => {
+  const all = (s: CheckStatus) => CHECKS.map((c) => ({ number: c.n, status: s }));
+  const set = (base: CheckStatus, o: Record<number, CheckStatus>) => all(base).map((c) => ({ ...c, status: o[c.number] ?? c.status }));
+  it("has 17 checks", () => expect(CHECKS.map((c) => c.n)).toEqual(Array.from({ length: 17 }, (_, i) => i + 1)));
+  it("covers the three outcomes", () => {
+    expect(validationVerdict(all("VERIFIED")).verdict).toBe("GO");
+    expect(validationVerdict(all("UNVERIFIED")).verdict).toBe("PROCEED WITH CAUTION");
+    expect(validationVerdict(set("VERIFIED", { 7: "WARNING" })).verdict).toBe("PROCEED WITH CAUTION");
+    expect(validationVerdict(set("VERIFIED", { 1: "FAILED" })).verdict).toBe("NO-GO");
+    expect(validationVerdict(set("VERIFIED", { 8: "FAILED" })).verdict).toBe("PROCEED WITH CAUTION");
+    expect(validationVerdict(set("VERIFIED", { 13: "UNVERIFIED" })).verdict).toBe("PROCEED WITH CAUTION");
+    expect(validationVerdict(set("VERIFIED", { 16: "UNVERIFIED", 11: "NOT APPLICABLE" })).verdict).toBe("GO");
+  });
+  it("limits AI claims to their evidence", () => {
+    const base = { explanation: "x", confidence: "High" as const, action: "a" }, own = { quote: "q", url: "https://s.com/a", independent: false }, ind = { quote: "q", url: "https://news.com/a", independent: true };
+    expect(guardCheck({ ...base, number: 1, status: "VERIFIED", evidence: [] }).status).toBe("UNVERIFIED");
+    expect(guardCheck({ ...base, number: 13, status: "VERIFIED", evidence: [own] }).status).toBe("UNVERIFIED");
+    expect(guardCheck({ ...base, number: 7, status: "FAILED", evidence: [ind] }).status).toBe("WARNING");
+    expect(guardCheck({ ...base, number: 7, status: "FAILED", evidence: [{ ...ind, url: "https://www.justice.gov/x" }] }).status).toBe("FAILED");
+  });
+});
+describe("web safety and evidence", () => {
+  it("blocks private and odd addresses", () => {
+    for (const u of ["http://127.0.0.1", "http://169.254.169.254/x", "http://[::1]/", "http://[::ffff:10.0.0.1]/", "http://localhost", "http://db.internal", "ftp://a.com", "http://a.com:8080", "http://u:p@a.com", "http://2130706433/"]) expect(() => checkUrl(u), u).toThrow();
+    expect(isPublicIp("8.8.8.8")).toBe(true); expect(checkUrl("https://example.com/x").hostname).toBe("example.com");
+    expect(normalizeWebsite("WWW.Example.com/")).toEqual({ url: "https://www.example.com", domain: "example.com" });
+  });
+  it("follows robots rules", () => {
+    const r = "User-agent: *\nDisallow: /private\nAllow: /private/ok\nDisallow: /*.pdf$\n\nUser-agent: badbot\nDisallow: /";
+    expect(robotsAllows(r, "/a")).toBe(true); expect(robotsAllows(r, "/private/x")).toBe(false); expect(robotsAllows(r, "/private/ok")).toBe(true); expect(robotsAllows(r, "/a.pdf")).toBe(false); expect(robotsAllows("User-agent: *\nDisallow: /", "/")).toBe(false);
+  });
+  it("extracts brands from structure and survives hostile nesting", () => {
+    const p = parseHtml(`<title>Our Brands</title><script>x</script><a href="/brands/bosch">Bosch</a><a href="/brands">All Brands</a><img alt="Makita logo" src="m.png">`, "https://s.com/brands");
+    expect(brandsFromPage(p, "https://s.com/brands")).toEqual(["Bosch", "Makita"]); expect(p.text).not.toContain("x</");
+    const t = Date.now(); expect(parseHtml("start" + "<div>".repeat(600000), "https://s.com").text).toBe("start"); expect(Date.now() - t).toBeLessThan(2000);
+  });
+  it("rejects invented quotes", () => {
+    expect(quoteFound("authorized distributor of Bosch", "We are an Authorized  Distributor of BOSCH.")).toBe(true);
+    expect(verifyQuote("exclusive US rights to Bosch", [{ url: "https://s.com", content: "We sell Bosch." }])).toBeNull();
+    expect(claimFor("Bosch", [{ url: "https://s.com", content: "We are an authorized distributor of Bosch in the USA. Makita is popular." }]).us).toBeTruthy();
+    expect(claimFor("Makita", [{ url: "https://s.com", content: "We are an authorized distributor of Bosch in the USA. Makita is popular." }]).auth).toBeNull();
+  });
+  it("recognises block pages sent as normal pages", () => {
+    expect(isRefusal("https://a.com/AccessDenied.aspx", "Shop", "x".repeat(5000))).toBe(true); expect(isRefusal("https://a.com/", "Just a moment...", "")).toBe(true); expect(isRefusal("https://a.com/brands", "Our Brands", "Bosch Makita")).toBe(false);
+  });
+  it("keeps other companies out", () => {
+    expect(identifies({ url: "https://n.com", title: "Acme Tools reviews", snippet: "" }, { name: "Acme Tools LLC", domain: "acmetools.com" })).toBe(true);
+    expect(identifies({ url: "https://n.com", title: "Acme Foods scam", snippet: "" }, { name: "Acme Tools LLC", domain: "acmetools.com" })).toBe(false);
+    expect(isAdverse({ title: "Acme", content: "There are no complaints filed" })).toBe(false); expect(isAdverse({ title: "Acme scam", content: "" })).toBe(true);
+  });
+});
+describe("access", () => {
+  it("matches the role definitions", () => {
+    expect(ROLES.filter((r) => can(r, "research"))).toEqual(["admin", "manager", "researcher"]); expect(ROLES.filter((r) => can(r, "override"))).toEqual(["admin", "manager"]);
+    expect(ROLES.filter((r) => can(r, "backup"))).toEqual(["admin"]); expect(ROLES.every((r) => can(r, "export"))).toBe(true); expect(can("viewer", "note")).toBe(false);
+  });
+  it("hashes passwords and encrypts secrets", async () => {
+    const h = await hashPassword("correct horse"); expect(await verifyPassword("correct horse", h)).toBe(true); expect(await verifyPassword("wrong", h)).toBe(false);
+    const c = encrypt("gsk_x"); expect(c).not.toContain("gsk"); expect(decrypt(c)).toBe("gsk_x");
+  });
+});

@@ -1,0 +1,105 @@
+import crypto from "node:crypto";
+import { J, one, query } from "./db";
+import { RetryLater, Unavailable } from "./ai";
+
+export type TaskStatus = "pending" | "running" | "done" | "failed" | "skipped";
+export type Task = { id: string; type: string; stage: string; label: string; status: TaskStatus; input?: any; attempts: number; waits: number; critical?: boolean; error?: string };
+export type Job = { id: string; kind: "screening" | "validation"; supplier_id: string; status: string; tasks: Task[]; state: any; limitations: string[]; error: string | null; created_by: string | null; lease_token: string };
+export type Ctx = { job: Job; state: any; add: (...t: Task[]) => void; limit: (m: string) => void };
+export type Handler = (ctx: Ctx, input: any) => Promise<void>;
+export const task = (type: string, stage: string, label: string, input?: any, critical = false): Task => ({ id: crypto.randomUUID(), type, stage, label, status: "pending", input, attempts: 0, waits: 0, critical });
+
+const LEASE = 120;
+export const isServerless = () => !!(process.env.VERCEL || process.env.NETLIFY || process.env.WORKER_MODE === "serverless");
+
+async function save(job: Job, extra = "", params: unknown[] = []) {
+  // The lease token stops a cancelled or reclaimed job from being overwritten.
+  const r = await query(`update research_jobs set tasks=$1::jsonb,state=$2::jsonb,limitations=$3::jsonb,lease_until=${extra ? "null" : `now()+interval '${LEASE} seconds'`}${extra} where id=$4 and lease_token=$5 and status='RUNNING' returning id`,
+    [J(job.tasks), J(job.state), J([...new Set(job.limitations)]), job.id, job.lease_token, ...params]);
+  return r.length > 0;
+}
+export async function claim(jobId?: string): Promise<Job | null> {
+  return (await one<Job>(`update research_jobs set status='RUNNING',started_at=coalesce(started_at,now()),lease_until=now()+interval '${LEASE} seconds',lease_token=gen_random_uuid()
+    where id=(select id from research_jobs where status in ('QUEUED','RUNNING') and run_after<=now() and (lease_until is null or lease_until<now()) ${jobId ? "and id=$1" : ""} order by run_after limit 1 for update skip locked) returning *`, jobId ? [jobId] : [])) ?? null;
+}
+export async function runJob(job: Job, handlers: Record<string, Handler>, deadline: number) {
+  for (;;) {
+    // Tasks left "running" by a crashed worker are run again.
+    const t = job.tasks.find((x) => x.status === "running") ?? job.tasks.find((x) => x.status === "pending");
+    if (!t) { await save(job, ",status='COMPLETED',finished_at=now()"); return; }
+    if (Date.now() > deadline) { await save(job, " "); return; }
+    t.status = "running";
+    if (!(await save(job))) return;
+    const add: Task[] = [];
+    const beat = setInterval(() => { query(`update research_jobs set lease_until=now()+interval '${LEASE} seconds' where id=$1 and lease_token=$2 and status='RUNNING'`, [job.id, job.lease_token]).catch(() => {}); }, 40000);
+    try {
+      const h = handlers[t.type];
+      if (!h) throw new Error(`Unknown task ${t.type}`);
+      await h({ job, state: job.state, add: (...x) => add.push(...x), limit: (m) => job.limitations.push(m) }, t.input);
+      t.status = "done"; delete t.error;
+      job.tasks.splice(job.tasks.indexOf(t) + 1, 0, ...add);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      t.error = msg.slice(0, 400);
+      if (e instanceof RetryLater && t.waits < 30) {
+        t.waits++; t.status = "pending";
+        await save(job, ",run_after=now()+make_interval(secs=>$6)", [e.seconds]); return;
+      }
+      if (e instanceof Unavailable) { t.status = "skipped"; job.limitations.push(msg); }
+      else if (++t.attempts < 3) {
+        t.status = "pending";
+        await save(job, ",run_after=now()+make_interval(secs=>$6)", [2 ** t.attempts]); return;
+      } else {
+        t.status = "failed";
+        if (t.critical) { await save(job, ",status='FAILED',error=$6,finished_at=now()", [`${t.label}: ${t.error}`]); return; }
+        job.limitations.push(`${t.label} did not finish: ${t.error}`);
+      }
+    } finally { clearInterval(beat); }
+    if (!(await save(job))) return;
+  }
+}
+async function handlers() {
+  const [{ screeningHandlers }, { validationHandlers }] = await Promise.all([import("./screening"), import("./validation")]);
+  return { ...screeningHandlers, ...validationHandlers };
+}
+/** Works through queued jobs until the time budget runs out. Used by cron and after-response hooks. */
+export async function tick(budgetMs = 45000) {
+  const end = Date.now() + budgetMs, h = await handlers();
+  for (let job; Date.now() < end && (job = await claim()); ) await runJob(job, h, end);
+}
+export function kick() {
+  if (!isServerless()) return;
+  import("next/server").then(({ after }) => after(() => tick().catch((e) => console.error("Worker:", e)))).catch(() => {});
+}
+const g = globalThis as unknown as { __sihWorker?: boolean };
+export function startWorker() {
+  if (g.__sihWorker) return;
+  g.__sihWorker = true;
+  let active = 0;
+  const loop = async () => {
+    try {
+      const h = await handlers();
+      while (active < 2) {
+        const job = await claim();
+        if (!job) break;
+        active++;
+        runJob(job, h, Infinity).catch((e) => console.error("Research job:", e)).finally(() => active--);
+      }
+    } catch (e) { console.error("Worker:", (e as Error).message); }
+    setTimeout(loop, 1500);
+  };
+  loop();
+}
+export const progress = (tasks: Task[]) => {
+  const stages: { name: string; status: "done" | "running" | "pending" | "issue"; tasks: { label: string; status: TaskStatus; error?: string }[] }[] = [];
+  for (const t of tasks) {
+    let s = stages.find((x) => x.name === t.stage);
+    if (!s) stages.push((s = { name: t.stage, status: "pending", tasks: [] }));
+    s.tasks.push({ label: t.label, status: t.status, error: t.error });
+  }
+  for (const s of stages) {
+    const open = s.tasks.some((t) => t.status === "pending"), run = s.tasks.some((t) => t.status === "running"), fin = s.tasks.some((t) => !["pending", "running"].includes(t.status));
+    s.status = run || (open && fin) ? "running" : open ? "pending" : s.tasks.some((t) => t.status === "failed" || t.status === "skipped") ? "issue" : "done";
+  }
+  return { stages, done: tasks.filter((t) => !["pending", "running"].includes(t.status)).length, total: tasks.length };
+};

@@ -1,0 +1,1 @@
+export default function L() { return <div className="space-y-4 pt-2" role="status" aria-label="Loading"><div className="h-20 animate-pulse rounded-xl bg-surface" /><div className="h-72 animate-pulse rounded-xl bg-surface" /></div>; }

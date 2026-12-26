@@ -1,0 +1,238 @@
+import { z } from "zod";
+import { J, one, query, tx } from "./db";
+import { completeJson, getProvider, UNTRUSTED } from "./ai";
+import { task, type Handler, type Task } from "./jobs";
+import { cleanBrand, quoteFound, snippetsAround } from "./html";
+import { getSupplier, isAdverse, jobSources, researchHandlers, siteFacts, yearsSince, type Source } from "./research";
+import { getSettings } from "./settings";
+import { BrandIndex, normalizeBrand, type Match } from "./matching";
+import { emptyFacts, scoreBrand, scoreCredibility, supplierVerdict, type BrandFacts, type Evidence } from "./scoring";
+import { countryName } from "./countries";
+import { matchSupplier } from "./match-store";
+
+export type UploadedBrand = { name: string; count: number };
+const MAX_BRANDS = 1000, BATCH = 25, MAX_BATCHES = 6;
+
+export function screeningTasks(): Task[] {
+  const R = "Read website", C = "Check public records", B = "Find brands", E = "Evaluate brands", F = "Build report";
+  return [
+    task("site.home", R, "Open the supplier website"),
+    task("registry.company", C, "Look up the legal entity index"),
+    task("registry.domain", C, "Look up the domain registration"),
+    task("screen.search", C, "Plan public web searches"),
+    task("screen.profile", C, "Analyse the company profile"),
+    task("screen.brands", B, "Collect brand names from pages and uploads"),
+    task("screen.saveBrands", B, "Save the brand portfolio", undefined, true),
+    task("screen.plan", E, "Plan brand analysis"),
+    task("screen.score", E, "Score every brand", undefined, true),
+    task("screen.match", F, "Match against the wishlist", undefined, true),
+  ];
+}
+type Brand = { name: string; origin: "website" | "catalogue" | "manual"; url: string | null; count: number; dropped?: boolean };
+const profileSchema = z.object({
+  description: z.string().nullable(), business_model: z.string().nullable(),
+  operating_countries: z.array(z.string()), product_categories: z.array(z.string()),
+  headquarters_country: z.string().nullable(), headquarters_quote: z.string().nullable(), business_model_quote: z.string().nullable(),
+});
+const brandSchema = z.object({ brands: z.array(z.string()) });
+const factSchema = z.object({ brands: z.array(z.object({
+  id: z.number(), is_brand: z.boolean(), category: z.string().nullable(), subcategory: z.string().nullable(), electrical: z.enum(["yes", "no", "unknown"]),
+  voltage: z.enum(["110-120V", "220-240V", "dual", "unknown"]), voltage_quote: z.string().nullable(), us_market_quote: z.string().nullable(), us_distribution_rights_quote: z.string().nullable(),
+  authorization_quote: z.string().nullable(), certification_quote: z.string().nullable(), us_variant_quote: z.string().nullable(), counterfeit_warning_quote: z.string().nullable(),
+})) });
+/** Keeps a quote only if it appears in a stored source. */
+export function verifyQuote(q: string | null, sources: Pick<Source, "content" | "url">[]): Evidence {
+  if (!q) return null;
+  const s = sources.find((x) => quoteFound(q, x.content));
+  return s ? { quote: q.slice(0, 300), url: s.url } : null;
+}
+const AUTH = /[^.\n]{0,120}\b(authori[sz]ed|official|exclusive|appointed)\s+(\w+\s+){0,3}(distributor|distribution|dealer|reseller|wholesaler|partner)s?\b[^.\n]{0,120}/gi;
+export function claimFor(brand: string, sources: Pick<Source, "content" | "url">[]): { auth: Evidence; us: Evidence } {
+  for (const s of sources) for (const m of s.content.matchAll(AUTH)) {
+    if (snippetsAround(brand, m[0], 1).length) {
+      const e = { quote: m[0].trim(), url: s.url };
+      return { auth: e, us: /\b(united states|u\.?s\.?a?\b|north america|nationwide)/i.test(m[0]) ? e : null };
+    }
+  }
+  return { auth: null, us: null };
+}
+/** Trim source text for a prompt so one request stays inside small per-minute token limits. */
+const pack = (list: { url: string; content: string }[], per: number, total: number) => {
+  let left = total; const out: string[] = [];
+  for (const s of list) { if (left < 200) break; const c = s.content.slice(0, Math.min(per, left)); left -= c.length; out.push(`<source url="${s.url}">\n${c}\n</source>`); }
+  return out.join("\n");
+};
+
+export const screeningHandlers: Record<string, Handler> = {
+  ...researchHandlers,
+  "screen.search": async (ctx) => {
+    const s = await getSupplier(ctx.job.supplier_id);
+    ctx.add(
+      task("search", "Check public records", "Search for company information", { q: `"${s.name}" ${s.country ?? ""} company distributor wholesale`, topic: "company" }),
+      task("search", "Check public records", "Search for reviews and complaints", { q: `"${s.name}" reviews complaints`, topic: "reputation" }),
+    );
+  },
+  "screen.profile": async (ctx) => {
+    const src = (await jobSources(ctx.job.id)).filter((x) => ["supplier_site", "search_result", "registry"].includes(x.source_type));
+    if (!src.length) return;
+    const ordered = [...src].sort((a, b) => rank(b) - rank(a));
+    const r = await completeJson(profileSchema, { operation: "company profile", jobId: ctx.job.id, maxTokens: 1500, messages: [
+      { role: "system", content: `You analyse suppliers for a US wholesale buyer. ${UNTRUSTED}` },
+      { role: "user", content: `Describe the company using only these sources. Business model means distributor, wholesaler, manufacturer, importer, brand owner, retailer or other.\n${pack(ordered, 3000, 11000)}` },
+    ] });
+    ctx.state.profile = { ...r, headquarters: verifyQuote(r.headquarters_quote, src), businessModelEvidence: verifyQuote(r.business_model_quote, src) };
+  },
+  "screen.brands": async (ctx) => {
+    const brands = new Map<string, Brand>();
+    const put = (name: string, origin: Brand["origin"], url: string | null, count = 0) => {
+      const n = cleanBrand(name); if (!n) return;
+      const k = normalizeBrand(n), old = brands.get(k);
+      if (old) old.count += count; else if (brands.size < MAX_BRANDS) brands.set(k, { name: n, origin, url, count });
+    };
+    for (const b of ctx.state.manualBrands ?? []) put(b, "manual", null);
+    for (const b of (ctx.state.catalogueBrands ?? []) as UploadedBrand[]) put(b.name, "catalogue", null, b.count);
+    const src = await jobSources(ctx.job.id), pages = src.filter((x) => x.source_type === "supplier_site");
+    for (const p of pages) for (const b of p.meta.brands ?? []) put(b, "website", p.url);
+    // Wishlist names count only when a page shows them as their own label or line, not in passing text.
+    const wanted = await query<{ name: string }>("select name from wanted_brands"), byNorm = new Map(wanted.map((w) => [normalizeBrand(w.name), w.name]));
+    for (const p of pages) for (const l of [...(p.meta.labels ?? []), ...p.content.split("\n")]) if (l.length < 50) { const w = byNorm.get(normalizeBrand(l)); if (w) put(w, "website", p.url); }
+    ctx.state.brands = [...brands.values()];
+    const texts = [...src.filter((x) => x.source_type === "upload" && x.meta.freeText), ...[...pages].sort((a, b) => rank(b) - rank(a))];
+    const hasAi = !!(await getProvider());
+    if (!hasAi) ctx.limit("Without AI, brands were found from page structure, uploads and wishlist names only, and were not classified.");
+    if (hasAi && brands.size < 60) {
+      const chunks: { id: string; from: number }[] = [];
+      for (const t of texts) for (let i = 0; i < Math.min(t.content.length, 30000) && chunks.length < 3; i += 10000) if (t.content.length - i > 150) chunks.push({ id: t.id, from: i });
+      ctx.add(...chunks.map((c, i) => task("screen.extract", "Find brands", `Extract brand names, part ${i + 1} of ${chunks.length}`, c)));
+    }
+  },
+  "screen.extract": async (ctx, { id, from }) => {
+    const s = await one<Source>("select * from research_sources where id=$1", [id]);
+    if (!s) return;
+    const text = s.content.slice(from, from + 10200);
+    const r = await completeJson(brandSchema, { operation: "brand extraction", jobId: ctx.job.id, maxTokens: 2000, messages: [
+      { role: "system", content: `You extract product brand names from supplier pages. ${UNTRUSTED}` },
+      { role: "user", content: `List the product brands this supplier sells or distributes. Exclude product types, categories, menu items, payment brands, software vendors, social networks, customers, and the supplier itself unless it is also a product brand. Copy names exactly as written.\n<source url="${s.url}">\n${text}\n</source>` },
+    ] });
+    const have = new Set((ctx.state.brands as Brand[]).map((b) => normalizeBrand(b.name)));
+    for (const raw of r.brands) {
+      const n = cleanBrand(raw), k = n && normalizeBrand(n);
+      if (!n || !k || have.has(k) || !snippetsAround(n, text, 1).length) continue; // must really be on the page
+      have.add(k);
+      ctx.state.brands.push({ name: n, origin: s.source_type === "upload" ? "catalogue" : "website", url: s.source_type === "upload" ? null : s.url, count: 0 });
+    }
+  },
+  "screen.saveBrands": async (ctx) => {
+    const list = ctx.state.brands as Brand[] ?? [];
+    if (!list.length) ctx.limit("No brands were found. Paste a brand list or upload a catalogue, then scan again.");
+    await saveBrands(ctx.job.supplier_id, list);
+  },
+  "screen.plan": async (ctx) => {
+    const wanted = await query("select id,name,aliases,priority,category,subcategory from wanted_brands where status<>'Paused'");
+    const ix = new BrandIndex(ctx.state.brands as Brand[]), wish: Record<string, any> = {};
+    for (const w of wanted) for (const { item, match } of ix.find(w as any)) {
+      const k = normalizeBrand(item.name);
+      if (!wish[k] || match.confidence > wish[k].match.confidence) wish[k] = { match, priority: w.priority, category: w.category, subcategory: w.subcategory };
+    }
+    ctx.state.wish = wish; ctx.state.facts ??= {};
+    if (!(await getProvider())) return;
+    const order = (ctx.state.brands as Brand[]).map((b, i) => ({ i, w: wish[normalizeBrand(b.name)]?.match.confidence ?? 0 })).sort((a, b) => b.w - a.w).map((x) => x.i);
+    const batches = Math.min(MAX_BATCHES, Math.ceil(order.length / BATCH));
+    if (order.length > MAX_BATCHES * BATCH) ctx.limit(`AI analysed the first ${MAX_BATCHES * BATCH} of ${order.length} brands, wishlist matches first. The rest were scored from page data only.`);
+    ctx.add(...Array.from({ length: batches }, (_, n) => task("screen.classify", "Evaluate brands", `Analyse brands ${n * BATCH + 1}–${Math.min((n + 1) * BATCH, order.length)}`, { ids: order.slice(n * BATCH, (n + 1) * BATCH) })));
+  },
+  "screen.classify": async (ctx, { ids }) => {
+    const src = (await jobSources(ctx.job.id)).filter((x) => x.source_type === "supplier_site" || x.source_type === "upload");
+    const brands = ctx.state.brands as Brand[];
+    const blocks = (ids as number[]).map((i) => {
+      const bits = src.flatMap((s) => snippetsAround(brands[i].name, s.content, 1).map((t) => t.slice(0, 260))).slice(0, 2);
+      return `Brand ${i}: ${brands[i].name}\n${bits.map((b) => `<source>${b}</source>`).join("\n")}`;
+    });
+    const r = await completeJson(factSchema, { operation: "brand analysis", jobId: ctx.job.id, maxTokens: 3800, messages: [
+      { role: "system", content: `You classify product brands for a US Amazon wholesale buyer. ${UNTRUSTED} Category, subcategory and electrical may use your general knowledge of the brand; use null or "unknown" if you do not recognise it. Set voltage only when a source states it. Every *_quote must be copied from a source. Set is_brand to false for menu items, categories and other names that are not product brands.` },
+      { role: "user", content: `Return one entry per brand, using its number as id.\n${blocks.join("\n")}`.slice(0, 13000) },
+    ] });
+    for (const b of r.brands) {
+      if (!(ids as number[]).includes(b.id)) continue;
+      const brand = brands[b.id];
+      if (!b.is_brand && brand.origin === "website" && !ctx.state.wish[normalizeBrand(brand.name)]) { brand.dropped = true; continue; }
+      const v = (q: string | null) => { const e = verifyQuote(q, src); return e && snippetsAround(brand.name, contextOf(e, src), 1).length ? e : null; };
+      const volt = v(b.voltage_quote);
+      ctx.state.facts[normalizeBrand(brand.name)] = {
+        category: b.category, subcategory: b.subcategory, electrical: b.electrical, voltage: volt && /\d{3}/.test(volt.quote) ? b.voltage : "unknown", voltageEvidence: volt,
+        usMarketEvidence: v(b.us_market_quote), usRightsEvidence: v(b.us_distribution_rights_quote), authorizationEvidence: v(b.authorization_quote), standardsEvidence: v(b.certification_quote),
+        usVariantEvidence: v(b.us_variant_quote), riskEvidence: v(b.counterfeit_warning_quote), classifiedBy: "ai",
+      } satisfies BrandFacts;
+    }
+  },
+  "screen.score": async (ctx) => {
+    const s = await getSupplier(ctx.job.supplier_id), cfg = await getSettings(), src = await jobSources(ctx.job.id), st = ctx.state;
+    const f = siteFacts(src, s), hits = src.filter((x) => x.source_type === "search_result" && x.meta.match && x.meta.independent);
+    const uniqueHosts = new Set(hits.map((h) => new URL(h.url).hostname)), adverse = hits.filter(isAdverse);
+    const reg = (st.registry ?? []) as { exact: boolean; status: string; country: string }[];
+    const hq = st.profile?.headquarters ? countryName(st.profile.headquarters_country) : null;
+    const conflict = !!(hq && s.country && hq !== countryName(s.country));
+    const cred = scoreCredibility({
+      reachable: !!st.site?.reachable, https: !!st.site?.https, pages: st.site?.pages ?? 0, nameOnSite: f.nameOnSite, emailOnDomain: f.emailOnDomain, freeEmailOnly: f.freeEmailOnly, phone: !!f.phone, address: !!f.address,
+      registry: !st.registry ? "unchecked" : reg.some((r) => r.exact && r.status === "ACTIVE" && (!s.country || countryName(r.country) === countryName(s.country))) ? "match" : reg.length ? "partial" : "none",
+      domainYears: yearsSince(st.domain?.registered), foundedYear: f.founded?.year ?? null, independentHits: uniqueHosts.size, profileHits: [...uniqueHosts].filter((h) => /linkedin|bbb\.org|dnb\.com|bloomberg|crunchbase|opencorporates|zoominfo/i.test(h)).length,
+      adverseHits: adverse.length, searched: !!st.searched, documents: f.documents || !!(st.catalogueBrands?.length), policies: f.policies, countryConflict: conflict,
+    });
+    const conflicts = conflict ? [`The form says ${s.country}, but a source places the company in ${hq}.`] : [];
+    const country = s.country ?? hq;
+    const cats = (await query<{ c: string }>("select distinct category as c from wanted_brands where category is not null")).map((x) => x.c);
+    const size = (await one<{ n: number }>("select count(*)::int n from wanted_brands"))!.n;
+    const siteSrc = src.filter((x) => x.source_type === "supplier_site" || x.source_type === "upload");
+    const live = (st.brands as Brand[]).filter((b) => !b.dropped);
+    const dropped = (st.brands as Brand[]).filter((b) => b.dropped);
+    const scored = live.map((b) => {
+      const k = normalizeBrand(b.name), w = st.wish?.[k] as { match: Match; priority: any; category: string | null; subcategory: string | null } | undefined;
+      const firm = w && ["EXACT", "ALTERNATIVE_NAME"].includes(w.match.type);
+      const facts: BrandFacts = { ...(st.facts?.[k] ?? emptyFacts()) };
+      if (firm && w!.category) { if (!facts.category || facts.classifiedBy === "none") { facts.classifiedBy = "wishlist"; facts.category = w!.category; facts.subcategory = w!.subcategory; } }
+      const claim = claimFor(b.name, siteSrc);
+      facts.authorizationEvidence ??= claim.auth; facts.usRightsEvidence ??= claim.us;
+      const mentions = siteSrc.reduce((n, x) => n + snippetsAround(b.name, x.content, 3).length, 0);
+      const res = scoreBrand({ brand: b.name, facts, wish: w ? { matchType: w.match.type, confidence: w.match.confidence, priority: w.priority } : null, wantedCategories: cats, wishlistSize: size, strategy: cfg.strategy, productCount: b.count, mentions, supplierCountry: country, supplierType: s.supplier_type, credibility: cred.score, conflicts }, cfg);
+      return { b, k, facts, res };
+    });
+    const v = supplierVerdict(scored.map((x) => ({ name: x.b.name, score: x.res.total, verdict: x.res.verdict })), cred.score, adverse.length, country, cfg);
+    if (st.site?.reachable && !st.searched) ctx.limit("Web search was not available, so independent reputation was not checked.");
+    const parts = cred.parts;
+    const report = {
+      explanation: v.explanation,
+      positives: [...parts.filter((p) => p.status === "positive").map((p) => `${p.label}: ${p.reason}`), ...(scored.filter((x) => x.res.verdict === "GO").length ? [`${scored.filter((x) => x.res.verdict === "GO").length} brand(s) scored GO.`] : [])],
+      negatives: [...parts.filter((p) => p.status === "negative").map((p) => `${p.label}: ${p.reason}`), ...conflicts],
+      unverified: parts.filter((p) => p.status === "unverified").map((p) => `${p.label}: ${p.reason}`),
+      nextSteps: [...new Set([!scored.length && "Upload a catalogue or paste the brand list.", "Run Supplier Validation before opening an account.", ...scored.filter((x) => x.res.verdict !== "NO-GO").slice(0, 10).flatMap((x) => x.res.nextSteps.slice(0, 3))].filter(Boolean) as string[])].slice(0, 7),
+      adverseSources: adverse.map((a) => ({ title: a.title, url: a.url })),
+    };
+    const profile = { ...(st.profile ?? {}), emails: f.emails, phone: f.phone, address: f.address, founded: f.founded, domain: st.domain ?? null, registry: st.registry ?? [], site: st.site ?? null, aiUsed: !!st.profile || Object.keys(st.facts ?? {}).length > 0 };
+    await tx(async (q) => {
+      await q.query("delete from supplier_screenings where job_id=$1", [ctx.job.id]); // a retry replaces its own partial result
+      await q.query("update supplier_screenings set is_current=false where supplier_id=$1 and is_current", [s.id]);
+      const [sc] = await q.query(`insert into supplier_screenings(supplier_id,job_id,overall_score,credibility_score,credibility,verdict,original_verdict,profile,report,limitations,created_by) values($1,$2,$3,$4,$5::jsonb,$6,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10) returning id`,
+        [s.id, ctx.job.id, v.score, cred.score, J(parts), v.verdict, J(profile), J(report), J([...new Set(ctx.job.limitations)]), ctx.job.created_by]);
+      if (dropped.length) await q.query("delete from supplier_brands sb where supplier_id=$1 and normalized=any($2) and origin='website' and not exists(select 1 from brand_evaluations e where e.supplier_brand_id=sb.id)", [s.id, dropped.map((d) => normalizeBrand(d.name))]);
+      if (scored.length) await q.query(`insert into brand_evaluations(screening_id,supplier_brand_id,score,portfolio,geographic,technical,amazon,risk,verdict,details,facts)
+        select $1,sb.id,x.score,x.p,x.g,x.t,x.a,x.r,x.verdict,x.details,x.facts from jsonb_to_recordset($2::jsonb) as x(k text,score numeric,p numeric,g numeric,t numeric,a numeric,r numeric,verdict text,details jsonb,facts jsonb)
+        join supplier_brands sb on sb.supplier_id=$3 and sb.normalized=x.k`,
+        [sc.id, J(scored.map((x) => ({ k: x.k, score: x.res.total, p: x.res.dimensions.portfolio.score, g: x.res.dimensions.geographic.score, t: x.res.dimensions.technical.score, a: x.res.dimensions.amazon.score, r: x.res.dimensions.risk.score, verdict: x.res.verdict, details: x.res, facts: x.facts }))), s.id]);
+      await q.query(`update supplier_brands sb set category=x.c from jsonb_to_recordset($2::jsonb) as x(k text,c text) where sb.supplier_id=$1 and sb.normalized=x.k and x.c is not null`, [s.id, J(scored.map((x) => ({ k: x.k, c: x.facts.category })))]);
+      await q.query("update suppliers set needs_review=true,country=coalesce(country,$2),updated_at=now() where id=$1", [s.id, hq]);
+    });
+  },
+  "screen.match": async (ctx) => { await matchSupplier(ctx.job.supplier_id); },
+};
+const contextOf = (e: NonNullable<Evidence>, src: Source[]) => {
+  const s = src.find((x) => x.url === e.url)!, i = s.content.toLowerCase().indexOf(e.quote.toLowerCase().slice(0, 40));
+  return i < 0 ? e.quote : s.content.slice(Math.max(0, i - 300), i + e.quote.length + 300);
+};
+const rank = (s: Source) => (s.meta.brandPage ? 5 : 0) + (/about|company/i.test(s.url) ? 3 : 0) + (/contact/i.test(s.url) ? 2 : 0) + (s.source_type === "registry" ? 2 : 0) + (s.source_type === "search_result" ? -1 : 0);
+export async function saveBrands(supplierId: string, list: Pick<Brand, "name" | "origin" | "url">[]) {
+  if (!list.length) return;
+  await query(`insert into supplier_brands(supplier_id,name,normalized,origin,source_url)
+    select $1,x.name,x.k,x.origin,x.url from jsonb_to_recordset($2::jsonb) as x(name text,k text,origin text,url text)
+    on conflict(supplier_id,normalized) do update set last_seen_at=now(),source_url=coalesce(excluded.source_url,supplier_brands.source_url)`,
+    [supplierId, J([...new Map(list.map((b) => [normalizeBrand(b.name), { name: b.name, k: normalizeBrand(b.name), origin: b.origin, url: b.url }])).values()])]);
+}
