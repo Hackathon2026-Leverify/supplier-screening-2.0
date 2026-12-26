@@ -1,7 +1,7 @@
 import dns from "node:dns/promises";
 import { z } from "zod";
 import { J, query, tx } from "./db";
-import { completeJson, UNTRUSTED } from "./ai";
+import { BACKUP_NOTE, completeJson, UNTRUSTED } from "./ai";
 import { task, type Handler, type Task } from "./jobs";
 import { CHECKS, guardCheck, validationVerdict, type CheckEvidence, type CheckResult } from "./checks";
 import { ADVERSE, getSupplier, isAdverse, jobSources, onSite, siteFacts, withoutBoilerplate, yearsSince, type Source, type Supplier } from "./research";
@@ -125,7 +125,7 @@ export const validationHandlers: Record<string, Handler> = {
     let left = 11000; const used: Source[] = [], text: string[] = [];
     for (const x of src) { const c = x.content.slice(0, x.source_type === "supplier_site" ? 1500 : 700); if ((left -= c.length + 150) < 0) break; used.push(x); text.push(`<source id="${used.length}" url="${x.url}" own_site="${onSite(x.url, s.domain)}">\n${x.title ?? ""}\n${c}\n</source>`); }
     const portfolio = (await query<{ name: string }>("select name from supplier_brands where supplier_id=$1 order by name limit 25", [s.id])).map((x) => x.name);
-    const r = await completeJson(aiSchema, { operation: "validation analysis", jobId: ctx.job.id, maxTokens: 3000, messages: [
+    const r = await completeJson(aiSchema, { operation: "validation analysis", jobId: ctx.job.id, onBackup: () => ctx.limit(BACKUP_NOTE), maxTokens: 3000, messages: [
       { role: "system", content: `You are a cautious due diligence analyst. ${UNTRUSTED} A supplier's own claims are not independent evidence. Use UNVERIFIED when evidence is missing. Use FAILED only for serious problems proven by the sources, and make sure each source is about this exact company and not one with a similar name.` },
       { role: "user", content: `Supplier: ${s.name}\nWebsite: ${s.domain ?? "none"}\nCountry: ${s.country ?? "unknown"}\nRequested brands: ${(ctx.state.requested ?? []).join(", ") || "none"}\nPortfolio: ${portfolio.join(", ") || "none"}\n\nAssess only these checks:\n${open.map((i) => `${i}. ${CHECKS[i - 1].name}`).join("\n")}\n\n${text.join("\n")}` },
     ] });

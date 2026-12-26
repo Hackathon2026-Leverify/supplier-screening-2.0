@@ -282,7 +282,7 @@ export const resetPassword = async (uid: string) => guard("manageUsers", async (
 /* Settings */
 export const updateSettings = async (form: Record<string, unknown>) => guard("settings", async (u) => {
   const num = (min: number, max: number) => z.coerce.number().min(min).max(max);
-  const s = z.object({ aiBaseUrl: z.url({ protocol: /^https$/ }), aiModel: text().min(1), aiInputPrice: num(0, 1000), aiOutputPrice: num(0, 1000), goThreshold: num(1, 100), conditionalThreshold: num(0, 99), maxPages: num(1, 40), cacheDays: num(0, 90), strategy: text(2000) }).parse(form);
+  const s = z.object({ aiBaseUrl: z.url({ protocol: /^https$/ }), aiModel: text().min(1), aiBackupModel: text(), aiInputPrice: num(0, 1000), aiOutputPrice: num(0, 1000), goThreshold: num(1, 100), conditionalThreshold: num(0, 99), maxPages: num(1, 40), cacheDays: num(0, 90), strategy: text(2000) }).parse(form);
   if (s.conditionalThreshold >= s.goThreshold) throw new AppError("The CONDITIONAL minimum must be lower than the GO minimum.");
   const old = await getSettings(); await saveSettings(s, u.id); await audit({ query }, u, "settings.updated", "settings", null, "General settings", old, s);
 });

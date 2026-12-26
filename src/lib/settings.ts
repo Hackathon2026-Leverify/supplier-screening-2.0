@@ -10,11 +10,11 @@ export const SECRETS = {
 export type SecretName = keyof typeof SECRETS;
 
 export type AppSettings = {
-  aiBaseUrl: string; aiModel: string; aiInputPrice: number; aiOutputPrice: number;
+  aiBaseUrl: string; aiModel: string; aiBackupModel: string; aiInputPrice: number; aiOutputPrice: number;
   goThreshold: number; conditionalThreshold: number; maxPages: number; cacheDays: number; strategy: string;
 };
 export const DEFAULTS: AppSettings = {
-  aiBaseUrl: "https://api.groq.com/openai/v1", aiModel: "openai/gpt-oss-120b", aiInputPrice: 0.33, aiOutputPrice: 0.71,
+  aiBaseUrl: "https://api.groq.com/openai/v1", aiModel: "openai/gpt-oss-120b", aiBackupModel: "openai/gpt-oss-20b", aiInputPrice: 0.33, aiOutputPrice: 0.71,
   goThreshold: 70, conditionalThreshold: 40, maxPages: 12, cacheDays: 7, strategy: "",
 };
 export async function getSettings(): Promise<AppSettings> {

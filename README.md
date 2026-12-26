@@ -43,7 +43,7 @@ Vercel also works. `vercel.json` checks once a day, which every Vercel plan allo
 - Uploads are limited to 3.5 MB. Netlify and Vercel also limit backup restores to about 4.5 MB, so restore larger backups from a computer connected to the same database.
 - PDF reports show characters outside the Latin alphabet as `?`. Excel and CSV keep them.
 - The AI analyses up to 400 brands per scan, wishlist matches first. The rest are scored from page data.
-- Groq's free plan has daily request and token limits. A supplier with hundreds of brands uses roughly 60,000 tokens, so expect only a few such scans a day. When the limit is reached, the scan still finishes and says which AI steps are missing. Scan again later to fill them in.
+- Groq's free plan has daily request and token limits. A supplier with hundreds of brands uses roughly 60,000 tokens, so expect only a few such scans a day. When the limit is reached, the scan still finishes and says which AI steps are missing. Scan again later to fill them in. When the main AI model reaches its limit, the backup model in Settings takes over, and reports say so.
 
 ## Tests
 
