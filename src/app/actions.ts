@@ -101,7 +101,7 @@ async function enqueue(kind: "screening" | "validation", supplierId: string, tas
     if (j && upload) await q.query("insert into research_sources(supplier_id,job_id,url,title,source_type,content,meta) values($1,$2,$3,$4,'upload',$5,$6::jsonb)", [supplierId, j.id, "upload:" + upload.name.slice(0, 120), upload.name.slice(0, 200), upload.text.replace(/\0/g, ""), J({ freeText: true })]);
     return j;
   });
-  if (r) { kick(); return r.id; }
+  if (r) { kick(true); return r.id; }
   // A scan is already active, so follow that one.
   return must(await one<{ id: string }>("select id from research_jobs where supplier_id=$1 and kind=$2 and status in ('QUEUED','RUNNING')", [supplierId, kind]), "The running scan").id;
 }
@@ -152,7 +152,7 @@ export const resumeJob = async (jobId: string) => guard("research", async (u) =>
   const j = must(await one("select * from research_jobs where id=$1 and status in ('FAILED','CANCELLED')", [id.parse(jobId)]), "A stopped job");
   const tasks = (j.tasks as Task[]).map((t) => (t.status === "failed" || t.status === "running" ? { ...t, status: "pending", attempts: 0, waits: 0, error: undefined } : t));
   try { await query("update research_jobs set status='QUEUED',tasks=$2::jsonb,error=null,finished_at=null,run_after=now(),lease_until=null where id=$1", [j.id, J(tasks)]); } catch { throw new AppError("Another scan of this supplier is already running."); }
-  await audit({ query }, u, `${j.kind}.resumed`, "supplier", j.supplier_id, null); kick();
+  await audit({ query }, u, `${j.kind}.resumed`, "supplier", j.supplier_id, null); kick(true);
 });
 
 /* Suppliers */

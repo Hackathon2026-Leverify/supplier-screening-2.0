@@ -45,7 +45,7 @@ const lying = (b: any) => {
   const p = b.messages.at(-1).content as string;
   if (p.startsWith("Describe")) return { description: "A distributor", business_model: "distributor", operating_countries: ["United States"], product_categories: ["Tools"], headquarters_country: "China", headquarters_quote: "Headquartered in Shenzhen, China", business_model_quote: null };
   if (p.startsWith("List the")) return { brands: ["Bosch", "Totally Invented Brand"] };
-  if (p.startsWith("Return one")) return { brands: [...p.matchAll(/^Brand (\d+): (.+)$/gm)].map((m) => ({ id: +m[1], is_brand: true, category: "Tools", subcategory: null, electrical: "yes", voltage: m[2] === "Voltax" ? "220-240V" : "110-120V", voltage_quote: m[2] === "Voltax" ? "Voltax appliances run on 230V only" : "certified for 120V", us_market_quote: null, us_distribution_rights_quote: null, authorization_quote: m[2] === "Rubermaid" ? "We are an authorized distributor of Rubermaid" : null, certification_quote: "UL listed", us_variant_quote: null, counterfeit_warning_quote: null })) };
+  if (p.startsWith("Return one")) return { brands: [...p.matchAll(/^Brand (\d+): (.+)$/gm)].map((m) => ({ id: +m[1], is_brand: true, category: "Tools", subcategory: null, electrical: "yes", evidence: [m[2] === "Voltax" ? { kind: "voltage_220_240", quote: "Voltax appliances run on 230V only" } : { kind: "voltage_110_120", quote: "certified for 120V" }, { kind: "certification", quote: "UL listed" }, ...(m[2] === "Rubermaid" ? [{ kind: "authorization", quote: "We are an authorized distributor of Rubermaid" }] : [])] })) };
   return { checks: [{ number: 1, status: "VERIFIED", explanation: "Registered", confidence: "High", evidence: [{ source: 1, quote: "Registered in Delaware under number 12345" }], recommended_action: "x" }, { number: 13, status: "VERIFIED", explanation: "Listed", confidence: "High", evidence: [{ source: 99, quote: "made up" }], recommended_action: "x" }] };
 };
 const keys = () => { process.env.AI_API_KEY = "k"; process.env.TAVILY_API_KEY = "k"; };
@@ -69,6 +69,23 @@ describe("screening", () => {
     const s = (await one("select * from supplier_screenings"))!; expect(s.profile.headquarters).toBeNull(); expect(JSON.stringify(s.report)).not.toContain("China");
     expect((await query("select * from research_sources where url like '%other.example%'")).length).toBe(0);
     expect((await one("select sum(input_tokens)::int n from api_usage"))!.n).toBeGreaterThan(0);
+  });
+  it("splits a request whose answer is too long instead of repeating it", async () => {
+    keys(); ai = lying; const base = globalThis.fetch, sizes: number[] = [], plain = site["/brands"];
+    site["/brands"] += `<p>${Array.from({ length: 700 }, (_, i) => `dense text ${i}`).join(" ")}</p>`;
+    vi.stubGlobal("fetch", async (u: any, init: any) => {
+      const p = String(u).includes("groq") ? JSON.parse(init.body).messages.at(-1).content as string : "";
+      const big = p.startsWith("List the") ? p.length > 4000 : p.startsWith("Return one") && (p.match(/^Brand /gm)?.length ?? 0) > 2;
+      if (p.startsWith("List the")) sizes.push(p.length);
+      return big ? new Response(JSON.stringify({ error: { code: "json_validate_failed", failed_generation: "max completion tokens reached before generating a valid document" } }), { status: 400 }) : base(u, init);
+    });
+    try {
+      const j = await drain(await start("screening", screeningTasks()), screeningHandlers);
+      expect(j.status).toBe("COMPLETED"); expect(j.tasks.every((t: any) => t.status === "done")).toBe(true);
+      expect(j.tasks.some((t: any) => /smaller part/.test(t.label))).toBe(true); expect(j.tasks.some((t: any) => /smaller group/.test(t.label))).toBe(true);
+      expect(Math.min(...sizes)).toBeLessThan(4000); expect(sizes.length).toBeLessThan(20);
+      expect((await one("select facts from brand_evaluations e join supplier_brands b on b.id=e.supplier_brand_id where b.name='Bosch'"))!.facts.classifiedBy).toBe("ai");
+    } finally { site["/brands"] = plain; }
   });
   it("keeps earlier reports and allows one active scan per supplier", async () => {
     delete process.env.AI_API_KEY; delete process.env.TAVILY_API_KEY;

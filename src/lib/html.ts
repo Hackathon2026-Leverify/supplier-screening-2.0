@@ -78,7 +78,7 @@ export function rankLinks(links: Page["links"], origin: string, limit: number): 
   const seen = new Set<string>();
   return [...scores].sort((a, b) => b[1] - a[1]).filter(([u]) => { const k = u.toLowerCase().replace(/\/$/, ""); return !seen.has(k) && seen.add(k); }).slice(0, limit).map(([u]) => u);
 }
-const flat = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const flat = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/&/g, " and ").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 export const flatten = flat;
 /** True only when a quote really appears in the source text. */
 export const quoteFound = (quote: string | null | undefined, sourceText: string) => {

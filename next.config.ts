@@ -17,6 +17,7 @@ const config: NextConfig = {
   outputFileTracingIncludes: { "/**": ["./db/schema.sql"] },
   experimental: { serverActions: { bodySizeLimit: "4mb" } },
   poweredByHeader: false,
+  agentRules: false,
   async headers() {
     return [{
       source: "/:path*",

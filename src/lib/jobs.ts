@@ -63,13 +63,32 @@ async function handlers() {
   return { ...screeningHandlers, ...validationHandlers };
 }
 /** Works through queued jobs until the time budget runs out. Used by cron and after-response hooks. */
-export async function tick(budgetMs = 45000) {
+export async function tick(budgetMs = 30000, wait = false) {
   const end = Date.now() + budgetMs, h = await handlers();
-  for (let job; Date.now() < end && (job = await claim()); ) await runJob(job, h, end);
+  while (Date.now() < end) {
+    const job = await claim();
+    if (job) { await runJob(job, h, end); continue; }
+    const s = wait ? await nextDue() : null;
+    if (s === null || Date.now() + s * 1000 > end) break;
+    await new Promise((r) => setTimeout(r, s * 1000 + 200));
+  }
 }
-export function kick() {
+/** Seconds until the next unfinished job that no worker holds may run, or null. */
+export async function nextDue() {
+  const s = (await one<{ s: number | null }>("select extract(epoch from min(run_after)-now())::float8 s from research_jobs where status in ('QUEUED','RUNNING') and (lease_until is null or lease_until<now())"))?.s ?? null;
+  return s === null ? null : Math.max(0, s);
+}
+/** Serverless hosts stop functions after a minute, so each run hands over to a fresh one until no work is due soon. */
+export async function runAndHandOver() {
+  await tick(30000, true);
+  const s = await nextDue(), host = process.env.URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL && `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`);
+  if (s === null || s > 300 || !host || !process.env.CRON_SECRET) return;
+  await fetch(`${host}/api/cron/worker`, { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` }, signal: AbortSignal.timeout(15000) });
+}
+/** `follow` keeps going with no page open. Status polling leaves it off so it cannot start many workers. */
+export function kick(follow = false) {
   if (!isServerless()) return;
-  import("next/server").then(({ after }) => after(() => tick().catch((e) => console.error("Worker:", e)))).catch(() => {});
+  import("next/server").then(({ after }) => after(() => (follow ? runAndHandOver() : tick()).catch((e) => console.error("Worker:", e)))).catch(() => {});
 }
 const g = globalThis as unknown as { __sihWorker?: boolean };
 export function startWorker() {

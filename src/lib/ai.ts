@@ -6,6 +6,8 @@ import { getSecret, getSettings } from "./settings";
 export class RetryLater extends Error { constructor(public seconds: number, message: string) { super(message); } }
 /** The service cannot be used now (no key, bad key, daily quota). Research continues without it. */
 export class Unavailable extends Error {}
+/** The answer did not fit the output limit. The same request would fail again, so the caller must ask for less. */
+export class AnswerTooLong extends Error { constructor() { super("The AI answer was too long to finish"); } }
 
 export type Msg = { role: "system" | "user" | "assistant" | "tool"; content: string | null; tool_calls?: ToolCall[]; tool_call_id?: string };
 export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
@@ -45,12 +47,14 @@ class OpenAICompatible implements AIProvider {
       }
       if (r.status === 401 || r.status === 403) throw new Unavailable("The AI provider rejected the API key. Check it in Settings.");
       if (r.status === 404) throw new Unavailable(`The AI model "${this.model}" is not available. Choose another in Settings.`);
+      if (r.status === 400 && /max completion tokens reached/i.test(body)) throw new AnswerTooLong();
       throw new Error(`AI provider returned ${r.status}: ${body.slice(0, 300)}`);
     }
     const j: any = await r.json();
     await this.log(o, j.usage?.prompt_tokens ?? 0, j.usage?.completion_tokens ?? 0, true);
     const m = j.choices?.[0]?.message;
     if (!m) throw new Error("The AI provider returned an empty response");
+    if (o.responseFormat && j.choices[0].finish_reason === "length") throw new AnswerTooLong();
     return { role: "assistant", content: m.content ?? null, ...(m.tool_calls?.length ? { tool_calls: m.tool_calls } : {}) };
   }
   private log(o: Options, i: number, out: number, ok: boolean) {

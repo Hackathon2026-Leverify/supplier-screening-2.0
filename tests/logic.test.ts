@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { compareBrands, distance, BrandIndex, normalizeBrand } from "@/lib/matching";
+import { compareBrands, distance, BrandIndex, normalizeBrand, tokens } from "@/lib/matching";
 import { emptyFacts, scoreBrand, scoreCredibility, supplierVerdict, type BrandInput } from "@/lib/scoring";
 import { CHECKS, guardCheck, validationVerdict, type CheckStatus } from "@/lib/checks";
 import { checkUrl, isPublicIp, robotsAllows, normalizeWebsite } from "@/lib/net";
-import { brandsFromPage, parseHtml, quoteFound } from "@/lib/html";
+import { brandsFromPage, flatten, parseHtml, quoteFound } from "@/lib/html";
 import { can, ROLES } from "@/lib/permissions";
 import { decrypt, encrypt, hashPassword, verifyPassword } from "@/lib/crypto";
 import { verifyQuote, claimFor } from "@/lib/screening";
@@ -129,4 +129,7 @@ describe("access", () => {
     const h = await hashPassword("correct horse"); expect(await verifyPassword("correct horse", h)).toBe(true); expect(await verifyPassword("wrong", h)).toBe(false);
     const c = encrypt("gsk_x"); expect(c).not.toContain("gsk"); expect(decrypt(c)).toBe("gsk_x");
   });
+});
+describe("company names with an ampersand", () => {
+  it("match either spelling", () => { for (const t of ["Phillips Pet Food & Supplies", "Phillips Pet Food and Supplies"]) expect(flatten(t)).toBe(tokens("Phillips Pet Food & Supplies").join(" ")); });
 });

@@ -15,18 +15,20 @@ Open http://localhost:3000 and create the admin account. Data is stored in `.sup
 
 Add your Groq key and a search key (Tavily, Serper or Brave) under **Settings**. Without them, scans still run but collect less evidence and say so.
 
-## Put it online (Vercel and Supabase)
+## Put it online (Netlify and Supabase)
 
 1. Create a Supabase project. Copy the **Transaction pooler** connection string.
-2. Import this repository in Vercel.
-3. Set `DATABASE_URL`, `APP_SECRET`, `SETUP_TOKEN` and `CRON_SECRET`. See `.env.example`.
-4. Deploy, open the site and create the admin account with your setup token.
+2. In Netlify, add a new project from this GitHub repository. `netlify.toml` holds the build settings.
+3. Add `DATABASE_URL`, `APP_SECRET`, `SETUP_TOKEN` and `CRON_SECRET` as environment variables before the first deploy. See `.env.example`. Use the same `APP_SECRET` everywhere that shares the database, or saved API keys cannot be read.
+4. Deploy and sign in. On a new database, create the admin account with your setup token.
 
-Tables are created on first start. To move local data online, use **Settings > Backup and restore**. API keys and passwords are not in backups.
+Tables are created on first start. To move data between databases, use **Settings > Backup and restore**. API keys and passwords are not in backups.
 
 ### Background research
 
-On a normal server (`npm run build`, then `npm start`) a worker runs inside the app. On Vercel or Netlify, research advances after each request and while a progress page is open. `/api/cron/worker` picks up anything left over. `vercel.json` calls it once a day, which every Vercel plan allows. On a paid plan, change the schedule to `* * * * *` so scans finish with no page open. On Netlify, call the address from a scheduler with the header `Authorization: Bearer <CRON_SECRET>`.
+On a normal server (`npm run build`, then `npm start`) a worker runs inside the app. On Netlify, a scan starts straight away and each short run hands over to the next until it finishes, with no page open. `netlify/functions/research-worker.mjs` checks every five minutes for anything left over.
+
+Vercel also works. `vercel.json` checks once a day, which every Vercel plan allows.
 
 ## How results are produced
 
@@ -38,10 +40,10 @@ On a normal server (`npm run build`, then `npm start`) a worker runs inside the 
 
 ## Limits
 
-- Uploads are limited to 3.5 MB. Vercel also limits backup restores to about 4.5 MB, so restore larger backups from a computer connected to the same database.
+- Uploads are limited to 3.5 MB. Netlify and Vercel also limit backup restores to about 4.5 MB, so restore larger backups from a computer connected to the same database.
 - PDF reports show characters outside the Latin alphabet as `?`. Excel and CSV keep them.
-- The AI analyses up to 150 brands per scan, wishlist matches first. The rest are scored from page data.
-- Groq's free plan allows few requests per day. Check your limit before scanning many suppliers.
+- The AI analyses up to 400 brands per scan, wishlist matches first. The rest are scored from page data.
+- Groq's free plan has daily request and token limits. A supplier with hundreds of brands uses roughly 60,000 tokens, so expect only a few such scans a day. When the limit is reached, the scan still finishes and says which AI steps are missing. Scan again later to fill them in.
 
 ## Tests
 

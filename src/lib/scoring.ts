@@ -64,7 +64,8 @@ export function scoreBrand(i: BrandInput, t: Pick<AppSettings, "goThreshold" | "
 
   const T: Part[] = [];
   const mainsRisk = !!cc && REGION_220.has(cc);
-  T.push(f.electrical === "no" ? { label: "Voltage and plug", points: 8, max: 8, status: "positive", reason: "Not applicable: products appear to be non-electrical." }
+  T.push(f.electrical === "no" && f.classifiedBy === "ai" ? { label: "Voltage and plug", points: 7, max: 8, status: "unverified", reason: "AI estimate: the products are not electrical. Check any item that plugs in." }
+    : f.electrical === "no" ? { label: "Voltage and plug", points: 8, max: 8, status: "positive", reason: "Not applicable: products appear to be non-electrical." }
     : f.voltage === "220-240V" ? { label: "Voltage and plug", points: 0, max: 8, status: "negative", reason: `220–240V only, so unsuitable for US mains. ${f.voltageEvidence ? quoted(f.voltageEvidence) : ""}`.trim(), url: f.voltageEvidence?.url }
     : f.voltage !== "unknown" && f.voltageEvidence ? { label: "Voltage and plug", points: f.voltage === "dual" ? 7 : 8, max: 8, status: "positive", reason: `${f.voltage === "dual" ? "Dual voltage; confirm the plug type." : "110–120V compatible."} ${quoted(f.voltageEvidence)}`, url: f.voltageEvidence.url }
     : f.electrical === "yes" ? { label: "Voltage and plug", points: us ? 4 : mainsRisk ? 1 : 2, max: 8, status: "unverified", reason: mainsRisk ? "Electrical goods from a 220–240V region. Get written 110–120V and US plug confirmation." : "Electrical goods with no voltage evidence. Confirm 110–120V and US plug." }
@@ -108,7 +109,7 @@ export function scoreBrand(i: BrandInput, t: Pick<AppSettings, "goThreshold" | "
   const next = [
     !authorized && "Ask for a letter of authorization or a recent brand invoice.",
     "Check gating for sample ASINs in Seller Central.",
-    f.electrical !== "no" && f.voltage === "unknown" && "Get written confirmation of voltage and plug type.",
+    f.electrical !== "no" && f.voltage === "unknown" && (f.electrical === "yes" ? "Get written confirmation of voltage and plug type." : "If the products are electrical, get written confirmation of voltage and plug type."),
     !i.productCount && "Ask for a price list with UPCs.",
     !us && "Check duty rates and get an import cost estimate.",
     i.wish && !firm && "Confirm or reject the uncertain wishlist match.",
