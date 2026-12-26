@@ -134,7 +134,7 @@ describe("company names with an ampersand", () => {
   it("match either spelling", () => { for (const t of ["Phillips Pet Food & Supplies", "Phillips Pet Food and Supplies"]) expect(flatten(t)).toBe(tokens("Phillips Pet Food & Supplies").join(" ")); });
 });
 
-import { routes } from "@/lib/assistant";
+import { mentioned, routes } from "@/lib/assistant";
 it("does not mistake directory small print for a complaint", () => {
   const bbb = "BBB does not verify the accuracy of information. [...] When considering complaint information, please consider the company's size and volume of transactions. Note that the nature of complaints and a company\u2019s responses to them are often more important than the number of complaints. BBB Business Profiles generally cover a three-year reporting period.";
   expect(isAdverse({ title: "Acme | BBB Business Profile", content: bbb })).toBe(false);
@@ -147,4 +147,12 @@ it("answers every part of a question without AI", () => {
   expect(routes("What are the biggest risks?").map(([x]) => x)).toEqual(["risk_overview"]);
   expect(routes("Hello").map(([x]) => x)).toEqual(["database_summary"]);
   expect(routes("Which suppliers carry health and beauty brands?").length).toBe(1);
+});
+it("finds the supplier a question names", () => {
+  const all = ["Emery Jensen Distribution", "Phillips Pet Food & Supplies", "United States Distributors", "American Wholesale", "Harbor"].map((name) => ({ name })), m = (q: string) => mentioned(q, all).map((x) => x.name);
+  expect(m("Summarise the validation result for Emery Jensen Distribution.")).toEqual(["Emery Jensen Distribution"]);
+  expect(m("Is emery jensen legit?")).toEqual(["Emery Jensen Distribution"]); expect(m("Tell me about Phillips")).toEqual(["Phillips Pet Food & Supplies"]);
+  expect(m("Compare Emery Jensen and Phillips Pet Food")).toHaveLength(2); expect(m("What are Harbor's risks?")).toEqual(["Harbor"]);
+  for (const q of ["Show me all suppliers in the United States.", "Which American suppliers are best?", "Which suppliers carry pet food?", "What are the biggest risks?"]) expect(m(q), q).toEqual([]);
+  expect(mentioned("Tell me about Phillips", [{ name: "Phillips Pet" }, { name: "Phillips Tools" }])).toEqual([]);
 });

@@ -8,7 +8,7 @@ import { getDb, J, one, query } from "@/lib/db";
 import { createBackup, parseBackup, restoreBackup } from "@/lib/backup";
 import { CHECKS } from "@/lib/checks";
 import { tables, toCsv, toPdf, toXlsx } from "@/lib/export";
-import { answer, route, TOOLS } from "@/lib/assistant";
+import { answer, plan, route, TOOLS } from "@/lib/assistant";
 import { readCatalogue, readTable, wantedRows, zipSize } from "@/lib/files";
 import { dashboard, listMatches, listSuppliers, listWanted, supplierDetail } from "@/lib/queries";
 import { GET as cron } from "@/app/api/cron/worker/route";
@@ -122,6 +122,8 @@ describe("assistant", () => {
   it("routes every example question without AI, using real records", async () => {
     for (const [q, t, a] of Q) { expect(route(q), q).toEqual([t, a]); await TOOLS[t].run(a); }
     const u = (await one("select id,role from users where role='viewer'"))! as any, r = await answer(u, "Show me all suppliers in the United States."); expect(r.content).toContain("Harbor"); expect(r.records[0].href).toBe(`/suppliers/${sid}`);
+    const name = (await one("select name from suppliers where id=$1", [sid]))!.name, v = await answer(u, `Summarise the validation result for ${name}.`); expect(v.content).toContain("**Validation:**"); expect(v.content).not.toContain("awaiting validation"); expect(v.content).not.toMatch(/No concern found[^\n]*fraud allegations/); expect(v.records[0].href).toBe(`/suppliers/${sid}`);
+    for (const [q] of Q) expect((await plan(q))[0][0], q).not.toBe("supplier_report"); expect(await plan(`Why did Bosch score low at ${name}?`)).toEqual([["explain_brand_score", { brand: "Bosch", supplier: name }]]);
     expect((await TOOLS.supplier_report.run({ supplier: "Nonexistent" })).data).toHaveProperty("error"); for (const t of Object.values(TOOLS)) await t.run({});
   });
   it("does not accept an AI answer that skipped the database", async () => {

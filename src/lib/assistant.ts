@@ -3,6 +3,7 @@ import { getProvider, RetryLater, type Msg } from "./ai";
 import { dashboard, evaluations, listMatches, listSuppliers, listWanted, supplierDetail } from "./queries";
 import { CHECKS } from "./checks";
 import { can, type Role } from "./permissions";
+import { flatten } from "./html";
 
 export type Rec = { type: "supplier" | "brand" | "validation" | "source"; label: string; href: string };
 type Tool = { description: string; params: Record<string, { type: string; description: string; enum?: string[] }>; run: (a: any) => Promise<{ data: unknown; records: Rec[]; text: string }> };
@@ -12,6 +13,21 @@ const n = (v: any) => (v == null ? "not scored" : v);
 async function find(name: string) {
   const r = await listSuppliers({ q: name }, 5);
   return r.rows.find((x) => x.name.toLowerCase() === String(name).toLowerCase()) ?? r.rows[0];
+}
+const COUNTRY = /\b(united states|usa|us|canada|china|germany|mexico|india|united kingdom|uk|italy|france|spain|japan|vietnam|turkey|taiwan|hong kong)\b/g;
+const COMMON = new Set("american america global national international united general universal premier first best quality direct wholesale distribution distributors distributor supply supplies supplier trading company brands brand products health beauty pacific atlantic northern southern eastern western central which their about where there these those score scores".split(" "));
+/** Finds stored suppliers mentioned in a question, by full name or by how the name starts ("Emery Jensen"). */
+export function mentioned<T extends { name: string }>(question: string, suppliers: T[]): T[] {
+  const q = ` ${flatten(question).replace(COUNTRY, " ").replace(/\s+/g, " ").trim()} `, plural = / suppliers /.test(q);
+  const hits = suppliers.map((s) => {
+    const w = flatten(s.name).split(" ").filter(Boolean); let k = w.length;
+    while (k && !q.includes(` ${w.slice(0, k).join(" ")} `)) k--;
+    const distinctive = w.slice(0, k).some((x) => x.length >= 3 && !COMMON.has(x));
+    return { s, k, ok: distinctive && (k >= 2 || (k === 1 && (w.length === 1 || (!plural && w[0].length >= 5)))) };
+  }).filter((x) => x.ok);
+  const top = Math.max(0, ...hits.map((x) => x.k));
+  // A one-word match is only trusted when a single supplier fits it.
+  return hits.filter((x) => x.k > 1 || (top === 1 && hits.length === 1) || flatten(x.s.name).split(" ").length === 1).sort((a, b) => b.k - a.k).slice(0, 3).map((x) => x.s);
 }
 const missing = (name: string) => ({ data: { error: `No supplier named "${name}" exists in the database.` }, records: [], text: `No supplier named “${name}” is in the database.` });
 /** The assistant can only call these read-only, parameterised queries. It never writes SQL. */
@@ -34,7 +50,14 @@ export const TOOLS: Record<string, Tool> = {
       const pick = (e: any) => ({ brand: e.name, score: e.score, verdict: e.verdict });
       return { data: { name: d.supplier.name, country: d.supplier.country, type: d.supplier.supplier_type, decision: d.supplier.decision, screening: sc && { date: sc.created_at, score: sc.overall_score, credibility: sc.credibility_score, verdict: sc.verdict, ...sc.report, limitations: sc.limitations, credibility_parts: sc.credibility.map((p: any) => `${p.label} ${p.points}/${p.max}: ${p.reason}`) }, brand_count: ev.length, top_brands: ev.slice(0, 12).map(pick), lowest_brands: ev.slice(-5).map(pick), validation: d.validation && { verdict: d.validation.verdict, reason: d.validation.summary.reason, checks: d.validation.checks.map((c: any) => ({ check: CHECKS[c.number - 1].name, status: c.status, explanation: c.explanation, urls: c.evidence.map((e: any) => e.url).slice(0, 3) })) }, sources: d.sources.slice(0, 10).map((s: any) => s.url) },
         records: [S(f.id, f.name), ...(d.validation ? [{ type: "validation" as const, label: `${f.name} validation`, href: `/validation/${f.id}` }] : []), ...d.sources.slice(0, 5).map((s: any) => ({ type: "source" as const, label: s.title || s.url, href: s.url }))],
-        text: sc ? `**${f.name}**: ${sc.verdict}, ${sc.overall_score}/100, credibility ${sc.credibility_score}/10.\n\n${sc.report.explanation}\n\nConcerns:\n${[...sc.report.negatives, ...sc.report.unverified].slice(0, 6).map((x: string) => `- ${x}`).join("\n") || "- None recorded"}` : `**${f.name}** has not been screened yet.` };
+        text: (() => {
+          const list = (x: string[], none: string) => x.slice(0, 6).map((y) => `- ${y}`).join("\n") || `- ${none}`, v = d.validation;
+          const screen = sc ? `**Screening:** ${sc.verdict}, ${sc.overall_score}/100, credibility ${sc.credibility_score}/10. ${sc.report.explanation}\n\nConcerns:\n${list([...sc.report.negatives, ...sc.report.unverified], "None recorded")}` : "**Screening:** not done yet.";
+          const checks = (...s: string[]) => (v?.checks ?? []).filter((c: any) => s.includes(c.status)), names = (c: any[]) => c.map((x) => CHECKS[x.number - 1].name.toLowerCase()).join("; ");
+          const bad = checks("FAILED", "WARNING"), open = checks("UNVERIFIED"), good = checks("VERIFIED", "LIKELY");
+          const valid = v ? `**Validation:** ${v.verdict}. ${v.summary.reason ?? ""}\n\n${[...bad.map((c: any) => `- ${CHECKS[c.number - 1].name}: ${c.status.toLowerCase()}. ${c.explanation}`), open.length ? `- Unverified (${open.length}): ${names(open)}` : "", good.length ? `- No concern found (${good.length}): ${good.map((x: any) => (x.number === 7 ? "no complaint or fraud reports in the searches run" : names([x]))).join("; ")}` : ""].filter(Boolean).join("\n")}` : "**Validation:** not done yet.";
+          return `**${f.name}**\n\n${(a.focus === "validation" ? [valid, screen] : [screen, valid]).join("\n\n")}`;
+        })() };
     },
   },
   explain_brand_score: {
@@ -102,10 +125,20 @@ export function routes(q: string): [string, any][] {
   const known = all.filter(([t]) => t !== "database_summary");
   return (known.length ? known : all).slice(0, 3);
 }
+/** Stored queries for a question, using the supplier it names if there is one. */
+export async function plan(question: string): Promise<[string, any][]> {
+  const named = mentioned(question, await query<{ name: string }>("select name from suppliers order by created_at desc limit 5000"));
+  if (!named.length) return routes(question);
+  const why = routes(question).find(([t]) => t === "explain_brand_score");
+  // "Why did Bosch score low at Harbor?" is about the brand, not the supplier.
+  if (why && !mentioned(why[1].brand, named).length) return [["explain_brand_score", { ...why[1], supplier: named[0].name }]];
+  const focus = /validat|authori[sz]|registr|complaint|fraud|legit/i.test(question) ? "validation" : undefined;
+  return named.map((s) => ["supplier_report", { supplier: s.name, focus }]);
+}
 export async function answer(user: { id: string; role: Role }, question: string): Promise<{ content: string; records: Rec[] }> {
   if (!can(user.role, "assistant")) throw new Error("Not allowed");
   const seen = new Map<string, Rec>(), keep = (r: Rec[]) => r.forEach((x) => seen.set(x.href, x));
-  const direct = async (note: string) => { const texts: string[] = []; for (const [t, a] of routes(question)) { const r = await TOOLS[t].run(a); keep(r.records); texts.push(r.text); } return { content: `${texts.join("\n\n")}\n\n_${note}_`, records: [...seen.values()] }; };
+  const direct = async (note: string) => { seen.clear(); const texts: string[] = []; for (const [t, a] of await plan(question)) { const r = await TOOLS[t].run(a); keep(r.records); texts.push(r.text); } return { content: `${texts.join("\n\n")}\n\n_${note}_`, records: [...seen.values()] }; };
   const ai = await getProvider();
   if (!ai) return direct("Answered directly from the database. Add an AI key in Settings for free-form questions.");
   const history = (await query<{ role: "user" | "assistant"; content: string }>("select role,content from assistant_messages where user_id=$1 order by created_at desc limit 6", [user.id])).reverse();
