@@ -18,6 +18,12 @@ export async function addSource(ctx: Ctx, s: { url: string; title?: string | nul
     [ctx.job.supplier_id, ctx.job.id, s.url, s.title?.slice(0, 300) ?? null, s.type, s.query ?? null, s.content.replace(/\0/g, "").slice(0, 120000), J(s.meta ?? {})]);
 }
 export const onSite = (url: string, domain: string | null) => { try { const h = new URL(url).hostname.replace(/^www\./, ""); return !!domain && (h === domain || h.endsWith("." + domain) || domain.endsWith("." + h)); } catch { return false; } };
+/** Companies often run a second site under their own name. It is still the supplier speaking. */
+export const ownSite = (url: string, s: Pick<Supplier, "name" | "domain">) => {
+  if (onSite(url, s.domain)) return true;
+  const name = flatten(s.name).replace(/ /g, "");
+  try { return name.length >= 6 && new URL(url).hostname.replace(/^www\./, "").split(".")[0].replace(/-/g, "") === name; } catch { return false; }
+};
 /** A search hit counts only when it names this company or its domain. */
 export function identifies(hit: Hit, s: Pick<Supplier, "name" | "domain">) {
   const text = " " + flatten(`${hit.title} ${hit.snippet} ${hit.url}`) + " ";

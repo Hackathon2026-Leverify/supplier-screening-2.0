@@ -4,7 +4,7 @@ import { J, query, tx } from "./db";
 import { BACKUP_NOTE, completeJson, UNTRUSTED } from "./ai";
 import { task, type Handler, type Task } from "./jobs";
 import { CHECKS, guardCheck, validationVerdict, type CheckEvidence, type CheckResult } from "./checks";
-import { ADVERSE, getSupplier, isAdverse, jobSources, onSite, siteFacts, withoutBoilerplate, yearsSince, type Source, type Supplier } from "./research";
+import { ADVERSE, getSupplier, isAdverse, jobSources, onSite, ownSite, siteFacts, withoutBoilerplate, yearsSince, type Source, type Supplier } from "./research";
 import { claimFor } from "./screening";
 import { quoteFound } from "./html";
 import { countryCode, countryName, EMBARGOED, HIGH_RISK } from "./countries";
@@ -25,24 +25,24 @@ const aiSchema = z.object({ checks: z.array(z.object({
   evidence: z.array(z.object({ source: z.number(), quote: z.string() })), recommended_action: z.string(),
 })) });
 const RISKY_PAY = /\b(western union|moneygram|gift cards?|cryptocurrency|bitcoin|usdt|wire transfer only|t\/t only|100% (advance|upfront|prepay\w*))\b[^.\n]{0,100}/i;
-const ev = (s: Pick<Source, "url" | "title" | "source_type">, quote: string, domain: string | null): CheckEvidence => ({ quote: quote.slice(0, 300), url: s.url, title: s.title ?? undefined, independent: s.source_type !== "upload" && !onSite(s.url, domain) });
+const ev = (s: Pick<Source, "url" | "title" | "source_type">, quote: string, by: Pick<Supplier, "name" | "domain">): CheckEvidence => ({ quote: quote.slice(0, 300), url: s.url, title: s.title ?? undefined, independent: s.source_type !== "upload" && !ownSite(s.url, by) });
 
 /** Findings that follow directly from records, without AI. */
 export function ruleChecks(s: Supplier, src: Source[], st: any, requested: string[], portfolio: string[]): CheckResult[] {
   const f = siteFacts(src, s), d = s.domain;
   const mk = (number: number, status: CheckResult["status"], explanation: string, confidence: CheckResult["confidence"] = "Low", evidence: CheckEvidence[] = []): CheckResult => ({ number, status, explanation, confidence, evidence, action: CHECKS[number - 1].action });
-  const hits = src.filter((x) => x.source_type === "search_result" && x.meta.match && x.meta.independent);
+  const hits = src.filter((x) => x.source_type === "search_result" && x.meta.match && x.meta.independent && !ownSite(x.url, s));
   const regs = src.filter((x) => x.source_type === "registry"), exact = regs.find((r) => (st.registry ?? []).some((g: any) => g.url === r.url && g.exact));
   const domSrc = src.find((x) => x.source_type === "domain_registry"), age = yearsSince(st.domain?.registered);
   const out: CheckResult[] = [];
   if (exact) {
     const m = exact.meta, sameCountry = !s.country || countryName(m.country) === countryName(s.country);
-    out.push(m.status !== "ACTIVE" ? mk(1, "WARNING", `The legal entity record for ${m.name} is not active (${m.status}).`, "Medium", [ev(exact, `Status: ${m.status}`, d)])
-      : sameCountry ? mk(1, "VERIFIED", `An active legal entity record matches the supplier name${s.country ? " and country" : ""}.`, "High", [ev(exact, `Legal name: ${m.name}`, d), ev(exact, `Status: ${m.status}`, d)])
-      : mk(1, "UNVERIFIED", `A record with this name exists in ${countryName(m.country) ?? m.country}, not ${s.country}. It may be a different company.`, "Low", [ev(exact, `Legal address: ${m.address}`, d)]));
+    out.push(m.status !== "ACTIVE" ? mk(1, "WARNING", `The legal entity record for ${m.name} is not active (${m.status}).`, "Medium", [ev(exact, `Status: ${m.status}`, s)])
+      : sameCountry ? mk(1, "VERIFIED", `An active legal entity record matches the supplier name${s.country ? " and country" : ""}.`, "High", [ev(exact, `Legal name: ${m.name}`, s), ev(exact, `Status: ${m.status}`, s)])
+      : mk(1, "UNVERIFIED", `A record with this name exists in ${countryName(m.country) ?? m.country}, not ${s.country}. It may be a different company.`, "Low", [ev(exact, `Legal address: ${m.address}`, s)]));
   } else out.push(mk(1, "UNVERIFIED", "No matching legal entity record was found. Many small companies are not in this index."));
   const zip = exact?.meta.address?.match(/\b[A-Z0-9-]*\d[A-Z0-9-]{3,}\b(?=, [A-Z]{2}$)/)?.[0]?.slice(0, 5);
-  out.push(exact && zip && f.text.includes(zip) ? mk(2, "VERIFIED", "The postal code on the website matches the registered address.", "Medium", [ev(exact, `Legal address: ${exact.meta.address}`, d)])
+  out.push(exact && zip && f.text.includes(zip) ? mk(2, "VERIFIED", "The postal code on the website matches the registered address.", "Medium", [ev(exact, `Legal address: ${exact.meta.address}`, s)])
     : f.address ? mk(2, "UNVERIFIED", "The website lists an address, but no independent record confirms it.", "Low", [{ quote: f.address.quote, url: f.address.url, independent: false }])
     : mk(2, "UNVERIFIED", "No business address was found."));
   out.push(!f.site.length ? mk(3, "UNVERIFIED", "The website could not be read.")
@@ -52,20 +52,20 @@ export function ruleChecks(s: Supplier, src: Source[], st: any, requested: strin
   out.push(f.freeEmailOnly ? mk(4, "WARNING", "Only free email addresses are published, which is unusual for an established distributor.", "Medium", contact)
     : f.emailOnDomain && f.phone && st.mx ? mk(4, "LIKELY", "A phone number and a company-domain email are published, and the domain accepts mail. Neither was contacted.", "Medium", contact)
     : mk(4, "UNVERIFIED", contact.length ? "Some contact details were found, but they are incomplete or could not be checked." : "No contact details were found.", "Low", contact));
-  out.push(exact?.meta.created && (yearsSince(exact.meta.created) ?? 0) >= 2 ? mk(5, "VERIFIED", `The legal entity was created on ${exact.meta.created}.`, "High", [ev(exact, `Created: ${exact.meta.created}`, d)])
-    : domSrc && age != null && age >= 5 ? mk(5, "LIKELY", `The domain has been registered for about ${age} years. This suggests, but does not prove, a trading history.`, "Low", [ev(domSrc, `Registered: ${st.domain.registered}`, d)])
+  out.push(exact?.meta.created && (yearsSince(exact.meta.created) ?? 0) >= 2 ? mk(5, "VERIFIED", `The legal entity was created on ${exact.meta.created}.`, "High", [ev(exact, `Created: ${exact.meta.created}`, s)])
+    : domSrc && age != null && age >= 5 ? mk(5, "LIKELY", `The domain has been registered for about ${age} years. This suggests, but does not prove, a trading history.`, "Low", [ev(domSrc, `Registered: ${st.domain.registered}`, s)])
     : mk(5, "UNVERIFIED", "No independent record of the company's history was found."));
   out.push(mk(6, "UNVERIFIED", st.searched ? "No clear independent reviews were identified." : "Web search was not available."));
   const adverse = hits.filter(isAdverse), topicRan = (st.topics ?? []).includes("adverse");
-  out.push(adverse.length ? mk(7, "WARNING", `${adverse.length} page(s) mention this company together with complaint or fraud terms. They may be unrelated, so read them.`, "Low", adverse.slice(0, 5).map((a) => ev(a, (withoutBoilerplate(a).match(new RegExp(`[^.]{0,120}${ADVERSE.source}[^.]{0,120}`, "i"))?.[0] ?? a.title ?? "").trim(), d)))
+  out.push(adverse.length ? mk(7, "WARNING", `${adverse.length} page(s) mention this company together with complaint or fraud terms. They may be unrelated, so read them.`, "Low", adverse.slice(0, 5).map((a) => ev(a, (withoutBoilerplate(a).match(new RegExp(`[^.]{0,120}${ADVERSE.source}[^.]{0,120}`, "i"))?.[0] ?? a.title ?? "").trim(), s)))
     : topicRan ? mk(7, "LIKELY", "No complaint or fraud reports naming this company appeared in the searches run. This is not proof that none exist.", "Low")
     : mk(7, "UNVERIFIED", "Web search was not available, so complaints were not checked."));
   out.push(!f.site.length ? mk(8, "UNVERIFIED", "The website could not be read.")
     : age == null ? mk(8, "UNVERIFIED", "Domain age is not published for this domain.")
-    : age < 1 ? mk(8, "WARNING", `The domain was registered less than a year ago (${st.domain.registered}).`, "High", [ev(domSrc!, `Registered: ${st.domain.registered}`, d)])
-    : mk(8, "VERIFIED", `The site is live and the domain has been registered for about ${age} year(s). This says nothing about the business itself.`, "High", [ev(domSrc!, `Registered: ${st.domain.registered}`, d)]));
+    : age < 1 ? mk(8, "WARNING", `The domain was registered less than a year ago (${st.domain.registered}).`, "High", [ev(domSrc!, `Registered: ${st.domain.registered}`, s)])
+    : mk(8, "VERIFIED", `The site is live and the domain has been registered for about ${age} year(s). This says nothing about the business itself.`, "High", [ev(domSrc!, `Registered: ${st.domain.registered}`, s)]));
   const prof = hits.filter((h) => /linkedin\.com|bbb\.org|dnb\.com|crunchbase|bloomberg|opencorporates|zoominfo|thomasnet|kompass/i.test(h.url));
-  out.push(prof.length ? mk(9, "LIKELY", `Listed on ${prof.length} business profile page(s).`, "Medium", prof.slice(0, 4).map((p) => ev(p, p.title ?? "", d))) : mk(9, "UNVERIFIED", "No independent business profile was found."));
+  out.push(prof.length ? mk(9, "LIKELY", `Listed on ${prof.length} business profile page(s).`, "Medium", prof.slice(0, 4).map((p) => ev(p, p.title ?? "", s))) : mk(9, "UNVERIFIED", "No independent business profile was found."));
   out.push(mk(10, "UNVERIFIED", "Too few independent profiles to compare."));
   const claims = (list: string[]) => list.flatMap((b) => { const c = claimFor(b, f.site).auth; return c ? [{ quote: c.quote, url: c.url, independent: false }] : []; }).slice(0, 5);
   const auth = (n: number, list: string[], none: string) => { const c = claims(list); return !list.length ? mk(n, "NOT APPLICABLE", none) : mk(n, "UNVERIFIED", c.length ? "The supplier claims authorization on its own site. No independent source confirms it." : "No public evidence of authorization was found.", "Low", c); };
@@ -123,16 +123,17 @@ export const validationHandlers: Record<string, Handler> = {
     const src = [...all.filter((x) => x.source_type === "search_result" && topics.includes(x.meta.topic)), ...all.filter((x) => x.source_type === "registry" && n[0] === 1), ...all.filter((x) => x.source_type === "supplier_site" && /about|contact|terms|payment|brand|distribut/i.test(x.url)).slice(0, 3)];
     if (!src.length) return;
     let left = 11000; const used: Source[] = [], text: string[] = [];
-    for (const x of src) { const c = x.content.slice(0, x.source_type === "supplier_site" ? 1500 : 700); if ((left -= c.length + 150) < 0) break; used.push(x); text.push(`<source id="${used.length}" url="${x.url}" own_site="${onSite(x.url, s.domain)}">\n${x.title ?? ""}\n${c}\n</source>`); }
-    const portfolio = (await query<{ name: string }>("select name from supplier_brands where supplier_id=$1 order by name limit 25", [s.id])).map((x) => x.name);
-    const r = await completeJson(aiSchema, { operation: "validation analysis", jobId: ctx.job.id, onBackup: () => ctx.limit(BACKUP_NOTE), maxTokens: 3000, messages: [
+    for (const x of src) { const c = x.content.slice(0, x.source_type === "supplier_site" ? 1500 : 700); if ((left -= c.length + 150) < 0) break; used.push(x); text.push(`<source id="${used.length}" url="${x.url}" own_site="${ownSite(x.url, s)}">\n${x.title ?? ""}\n${c}\n</source>`); }
+    const brands = (await query<{ name: string }>("select name from supplier_brands where supplier_id=$1 order by name", [s.id])).map((x) => x.name), portfolio = brands.slice(0, 25), address = siteFacts(all, s).address?.quote;
+    let backup = false;
+    const r = await completeJson(aiSchema, { operation: "validation analysis", jobId: ctx.job.id, onBackup: () => { backup = true; ctx.limit(BACKUP_NOTE); }, maxTokens: 3000, messages: [
       { role: "system", content: `You are a cautious due diligence analyst. ${UNTRUSTED} A supplier's own claims are not independent evidence. Use UNVERIFIED when evidence is missing. Use FAILED only for serious problems proven by the sources, and make sure each source is about this exact company and not one with a similar name.` },
       { role: "user", content: `Supplier: ${s.name}\nWebsite: ${s.domain ?? "none"}\nCountry: ${s.country ?? "unknown"}\nRequested brands: ${(ctx.state.requested ?? []).join(", ") || "none"}\nPortfolio: ${portfolio.join(", ") || "none"}\n\nAssess only these checks:\n${open.map((i) => `${i}. ${CHECKS[i - 1].name}`).join("\n")}\n\n${text.join("\n")}` },
     ] });
     for (const c of r.checks) {
       if (!open.includes(c.number)) continue;
-      const evidence = c.evidence.flatMap((e) => { const x = used[e.source - 1]; return x && (x.source_type !== "search_result" || x.meta.match) && quoteFound(e.quote, `${x.title ?? ""}\n${x.content}`) ? [ev(x, e.quote, s.domain)] : []; });
-      const g = guardCheck({ number: c.number, status: c.status, explanation: c.explanation, confidence: c.confidence, evidence, action: c.recommended_action || CHECKS[c.number - 1].action });
+      const evidence = c.evidence.flatMap((e) => { const x = used[e.source - 1]; return x && (x.source_type !== "search_result" || x.meta.match) && quoteFound(e.quote, `${x.title ?? ""}\n${x.content}`) ? [ev(x, e.quote, s)] : []; });
+      const g = guardCheck({ number: c.number, status: c.status, explanation: c.explanation, confidence: backup && c.confidence === "High" ? "Medium" : c.confidence, evidence, action: c.recommended_action || CHECKS[c.number - 1].action }, { brands, requested: ctx.state.requested ?? [], address });
       // An inconclusive AI answer never erases a finding already supported by records.
       if (g.status === "UNVERIFIED" && results[c.number - 1].status !== "UNVERIFIED") continue;
       if (g.status === "UNVERIFIED" && !g.evidence.length) continue;

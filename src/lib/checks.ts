@@ -39,8 +39,49 @@ export function validationVerdict(checks: { number: number; status: CheckStatus 
 export type CheckEvidence = { quote: string; url: string; title?: string; independent: boolean };
 export type CheckResult = { number: number; status: CheckStatus; explanation: string; confidence: Confidence; evidence: CheckEvidence[]; action: string };
 const OFFICIAL = /\.gov(\.[a-z]{2})?$|\.gov$|\.gouv\.|europa\.eu$/i;
+const REGISTRY = /(^|\.)(gleif\.org|opencorporates\.com)$/i, STAFF = /(^|\.)(indeed|glassdoor|comparably|ziprecruiter|careerbliss|simplyhired|salary)\./i;
+const AUTHORIZED = /\b(authori[sz]ed|official|exclusive|appointed|approved)\b[^.]{0,80}\b(distribut\w*|dealers?|resellers?|partners?|wholesalers?)\b/i;
+const TERRITORY = /\b(territor\w+|united states|u\.s\.a?\.?|usa?|north america|nationwide)\b/i;
+const STREET = /\b(\d{1,6}(?:-\d+)?)\s+((?:[A-Za-z0-9.'-]+\s+){0,4}?[A-Za-z0-9.'-]+)\s+(?:street|st|avenue|ave|boulevard|blvd|road|rd|drive|dr|court|ct|lane|ln|way|parkway|pkwy|highway|hwy|place|pl|plaza|circle|cir|terrace|ter|square|sq)\b/gi;
+const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+export const streets = (s: string) => [...s.matchAll(STREET)].map((m) => `${m[1]} ${m[2]}`.toLowerCase().replace(/[.']/g, ""));
+export type GuardFacts = { brands?: string[]; requested?: string[]; address?: string | null };
+/** What each check really needs. An AI tends to call a plausible page proof, so the rules here decide, not the AI. */
+function limit(r: CheckResult, f: GuardFacts): CheckResult {
+  if (r.status !== "VERIFIED" && r.status !== "LIKELY") return r;
+  const none = (explanation: string): CheckResult => ({ ...r, status: "UNVERIFIED", confidence: "Low", explanation });
+  const likely = (why: string): CheckResult => (r.status === "VERIFIED" ? { ...r, status: "LIKELY", confidence: r.confidence === "High" ? "Medium" : r.confidence, explanation: `${r.explanation} ${why}` } : r);
+  const ind = r.evidence.filter((e) => e.independent), host = (e: CheckEvidence) => new URL(e.url).hostname, said = (e: CheckEvidence) => `${e.title ?? ""}. ${e.quote}`;
+  const official = ind.some((e) => OFFICIAL.test(host(e)) || REGISTRY.test(host(e)));
+  switch (r.number) {
+    case 1: case 5: return official ? r : likely("Based on directories, not an official register.");
+    case 2: {
+      const found = [...new Set(ind.flatMap((e) => streets(e.quote)))], own = streets(f.address ?? "")[0], all = [...new Set([...found, ...(own ? [own] : [])])];
+      if (all.length > 1) return none(`Sources give different street addresses (${all.slice(0, 3).join("; ")}). Find out which one is current.`);
+      return found.length && own ? r : likely("No independent source confirms the exact street address on the website.");
+    }
+    case 6: {
+      const e = r.evidence.filter((x) => !STAFF.test(host(x)));
+      return e.length ? { ...likely("Reviews can be selective."), evidence: e } : none("Only employee reviews were found. They say nothing about the company as a supplier.");
+    }
+    case 7: return likely("Finding no complaints does not prove that none exist.");
+    case 10: return new Set(ind.map(host)).size >= 2 ? r : likely("Only one independent profile was compared.");
+    case 11: case 12: case 13: case 14: {
+      const list = (r.number === 11 ? f.requested : [...(f.requested ?? []), ...(f.brands ?? [])]) ?? [];
+      const proof = ind.filter((e) => AUTHORIZED.test(said(e)) && list.some((b) => squash(b).length > 2 && squash(said(e)).includes(squash(b))) && (r.number !== 14 || TERRITORY.test(said(e))));
+      const byBrand = proof.some((e) => list.some((b) => squash(b).length > 2 && squash(host(e)).includes(squash(b))));
+      if (byBrand) return r;
+      if (proof.length) return likely("The brand itself has not confirmed it.");
+      if (r.number === 13 && ind.some((e) => /\b(distributor|wholesaler|distribution)\b/i.test(said(e)))) return { ...likely("This shows that it works as a distributor, not that any brand authorized it."), status: "LIKELY" };
+      return none(r.number === 14 ? "No source states a sales territory agreed with a brand." : "No independent source says that a brand authorized this supplier.");
+    }
+    case 15: return ind.length ? likely("Confirm the terms in writing.") : none("Only the supplier describes its payment terms, so the risk is not verified.");
+    default: return r;
+  }
+}
 /** Limits what an AI finding may claim, based on the evidence that survived quote checking. */
-export function guardCheck(r: CheckResult): CheckResult {
+export function guardCheck(input: CheckResult, facts: GuardFacts = {}): CheckResult {
+  const r = input.evidence.length ? limit(input, facts) : input;
   const d = CHECKS[r.number - 1];
   if (r.status === "NOT APPLICABLE") return r;
   if (!r.evidence.length) return { ...r, status: "UNVERIFIED", confidence: "Low", explanation: r.status === "UNVERIFIED" ? r.explanation : "No quotable public evidence supports a conclusion for this check." };

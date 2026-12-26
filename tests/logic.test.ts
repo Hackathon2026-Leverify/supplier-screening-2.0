@@ -152,7 +152,21 @@ it("finds the supplier a question names", () => {
   const all = ["Emery Jensen Distribution", "Phillips Pet Food & Supplies", "United States Distributors", "American Wholesale", "Harbor"].map((name) => ({ name })), m = (q: string) => mentioned(q, all).map((x) => x.name);
   expect(m("Summarise the validation result for Emery Jensen Distribution.")).toEqual(["Emery Jensen Distribution"]);
   expect(m("Is emery jensen legit?")).toEqual(["Emery Jensen Distribution"]); expect(m("Tell me about Phillips")).toEqual(["Phillips Pet Food & Supplies"]);
-  expect(m("Compare Emery Jensen and Phillips Pet Food")).toHaveLength(2); expect(m("What are Harbor's risks?")).toEqual(["Harbor"]);
+  expect(m("Compare Emery Jensen and Phillips Pet Food")).toHaveLength(2); expect(m("Compare Emery Jensen and Phillips. Which is safer?")).toHaveLength(2); expect(m("What are Harbor's risks?")).toEqual(["Harbor"]);
   for (const q of ["Show me all suppliers in the United States.", "Which American suppliers are best?", "Which suppliers carry pet food?", "What are the biggest risks?"]) expect(m(q), q).toEqual([]);
   expect(mentioned("Tell me about Phillips", [{ name: "Phillips Pet" }, { name: "Phillips Tools" }])).toEqual([]);
+});
+import { ownSite } from "@/lib/research";
+it("does not accept weak proof as verified", () => {
+  const base = { explanation: "x", confidence: "High" as const, action: "a", status: "VERIFIED" as const }, e = (url: string, quote: string, independent = true) => ({ url, quote, independent });
+  const g = (number: number, evidence: any[], facts = {}) => guardCheck({ ...base, number, evidence }, facts), site = { address: "2915 Jorie Blvd., Oak Brook, IL 60523", brands: ["Bosch"], requested: ["Makita"] };
+  expect(g(1, [e("https://delaware-company.com/x", "incorporated in Delaware")]).status).toBe("LIKELY"); expect(g(1, [e("https://sos.ca.gov/x", "Active")]).status).toBe("VERIFIED");
+  const two = g(2, [e("https://a.com", "2915 Jorie Blvd, Oak Brook, Illinois 60523"), e("https://b.com", "2200 Kensington Ct, Oak Brook, Illinois, 60523")], site); expect(two.status).toBe("UNVERIFIED"); expect(two.explanation).toMatch(/2915 jorie.*2200 kensington|2200 kensington.*2915 jorie/);
+  expect(g(2, [e("https://a.com", "2915 Jorie Boulevard, Oak Brook")], site).status).toBe("VERIFIED"); expect(g(2, [e("https://a.com", "located in Oak Brook Illinois")], site).status).toBe("LIKELY");
+  expect(g(6, [e("https://www.indeed.com/cmp/x", "4.7 out of 5 stars")]).status).toBe("UNVERIFIED"); expect(g(6, [e("https://www.trustpilot.com/x", "Excellent 4.5")]).status).toBe("LIKELY");
+  expect(g(12, [e("https://news.com", "a key wholesale division of Ace Hardware")], site).status).toBe("UNVERIFIED"); expect(g(12, [e("https://news.com", "an authorized distributor of Bosch tools")], site).status).toBe("LIKELY"); expect(g(12, [e("https://www.boschtools.com/dealers", "Bosch authorized distributors: Acme")], site).status).toBe("VERIFIED");
+  expect(g(11, [e("https://news.com", "an authorized distributor of Bosch tools")], site).status).toBe("UNVERIFIED");
+  expect(g(13, [e("https://www.acehardware.com/vendors", "a national hardline wholesaler")], site).status).toBe("LIKELY"); expect(g(14, [e("https://a.com", "a national distributor in the United States")], site).status).toBe("UNVERIFIED");
+  expect(g(15, [e("https://x.com", "Credit card", false)]).status).toBe("UNVERIFIED");
+  const s = { name: "Emery Jensen Distribution", domain: "emeryjensen.com" }; expect(ownSite("http://emeryjensendistribution.com/a", s)).toBe(true); expect(ownSite("https://www.acehardware.com", s)).toBe(false); expect(ownSite("https://shop.emeryjensen.com", s)).toBe(true);
 });
