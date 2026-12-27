@@ -11,6 +11,8 @@ type Facts = Partial<Pick<BrandFacts, "electrical" | "voltage" | "voltageEvidenc
 
 const MEDICINE = /\b(otc|medicines?|medication|pharma\w*)\b/i, PESTICIDE = /pesticid|insecticid|herbicid|rodenticid|fungicid|flea|tick treatment|disinfect|pest control/i;
 const COMPUTER = /\b(memory|ram|ssds?|hard (drives?|disks?)|data storage|processors?|cpus?|motherboards?|graphics? cards?|gpus?|computers?|pcs?|laptops?|notebooks?|servers?|peripherals?|displays?|monitors?|printers?|software)\b/i;
+/** "Storage" alone means drives here, unless other words show that it is household or energy storage. */
+const DRIVES = /\b(storage|flash drives?|usb (drives?|sticks?)|memory cards?|nas)\b/i, OTHER_STORAGE = /food|home|kitchen|household|contain|box|garage|furniture|heat|water|energy|batter|power/i;
 const PASSIVE = /fib(er|re)|\boptics?\b|patch (cable|cord|panel)|coax|\bracks?\b|network cables?|\bcables? (coax|metal)/i;
 const RADIO = /\b(wireless|routers?|wi-?fi|access points?|network(ing)?( (equipment|hardware|devices?|gear|products?|switches))?|lan\b.*\bactive)\b/i;
 const LOW_VOLTAGE = /automotive|vehicle|\bcars?\b|bicycle|\bbike|marine|battery[- ]operated|non-?electric/i;
@@ -27,7 +29,7 @@ export function categoryFit(category: string | null, country: string | null, f: 
   if (cc && MEDICINE.test(t)) return { status: "BLOCKED", reason: "Medicines made for another market are generally unapproved drugs in the US.", url: "https://www.fda.gov/drugs" };
   if (cc && PESTICIDE.test(t)) return { status: "BLOCKED", reason: "Pesticides need their own US EPA registration and label. Versions for other markets do not have it.", url: "https://www.epa.gov/pesticide-registration" };
   const usVersion = f.usVariantEvidence ?? f.usMarketEvidence, volts = (f.voltage === "110-120V" || f.voltage === "dual") && f.voltageEvidence;
-  if (COMPUTER.test(t)) return { status: "CHECK", reason: "Mains voltage is usually not a barrier for computer goods, but check the power cord, regional warranty or licence, and FCC marking.", url: "https://www.fcc.gov/oet/ea" };
+  if (COMPUTER.test(t) || (DRIVES.test(t) && !OTHER_STORAGE.test(t))) return { status: "CHECK", reason: "Mains voltage is usually not a barrier for computer goods, but check the power cord, regional warranty or licence, and FCC marking.", url: "https://www.fcc.gov/oet/ea" };
   if (PASSIVE.test(t)) return { status: "SELLABLE", reason: "Passive network goods have no mains plug or voltage barrier. Duties still apply." };
   if (RADIO.test(t)) return usVersion ? { status: "CHECK", reason: "A source mentions US versions. Confirm the FCC ID and US plug for each model.", url: "https://www.fcc.gov/oet/ea" }
     : v220 ? { status: "BLOCKED", reason: `Network and radio devices sold in ${from} normally have a non-US plug and local radio settings. US sale needs FCC-authorized US versions, and none were found.`, url: "https://www.fcc.gov/oet/ea" }

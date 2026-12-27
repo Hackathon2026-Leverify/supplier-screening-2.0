@@ -180,6 +180,7 @@ describe("US selling fit", () => {
     for (const c of ["Circuit Breakers", "Power Tools", "LED Lighting", "Kitchen Appliances", "Network Equipment", "Pesticides"]) expect(s(c, "Germany"), c).toBe("BLOCKED");
     expect(s("Circuit Breakers", "Cyprus")).toBe("BLOCKED"); expect(s("Circuit Breakers", "United States")).toBe("SELLABLE"); expect(s("Power Tools", "Canada")).toBe("CHECK");
     expect(s("Power Tools", "Germany", { voltage: "110-120V", voltageEvidence: q })).toBe("CHECK"); expect(s("Memory & Storage", "Netherlands", { electrical: "yes" })).toBe("CHECK");
+    for (const c of ["Storage", "Storage Devices", "USB Flash Drives"]) expect(s(c, "Netherlands", { electrical: "yes" }), c).toBe("CHECK"); expect(s("Energy Storage", "Germany", { electrical: "yes" })).toBe("BLOCKED"); expect(s("Food Storage", "Germany")).not.toBe("BLOCKED");
     expect(s("Hand Tools", "Germany")).not.toBe("BLOCKED"); expect(s("Stationery", "Germany")).toBe("SELLABLE"); expect(s("Water Pumps", "Germany", { electrical: "yes" })).toBe("BLOCKED"); expect(s(null, "Germany")).toBe("UNKNOWN");
   });
   it("rejects a European electrical supplier even when no brands were found", () => {
