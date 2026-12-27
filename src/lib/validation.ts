@@ -1,6 +1,6 @@
 import dns from "node:dns/promises";
 import { z } from "zod";
-import { J, query, tx } from "./db";
+import { J, one, query, tx } from "./db";
 import { BACKUP_NOTE, completeJson, UNTRUSTED } from "./ai";
 import { task, type Handler, type Task } from "./jobs";
 import { CHECKS, guardCheck, streets, validationVerdict, type CheckEvidence, type CheckResult } from "./checks";
@@ -8,6 +8,7 @@ import { ADVERSE, getSupplier, isAdverse, jobSources, onSite, ownSite, siteFacts
 import { claimFor } from "./screening";
 import { quoteFound } from "./html";
 import { countryCode, countryName, EMBARGOED, HIGH_RISK } from "./countries";
+import type { SupplierFit } from "./usfit";
 import { getSettings } from "./settings";
 
 export function validationTasks(): Task[] {
@@ -112,6 +113,8 @@ export const validationHandlers: Record<string, Handler> = {
   "valid.rules": async (ctx) => {
     const s = await getSupplier(ctx.job.supplier_id), portfolio = (await query<{ name: string }>("select name from supplier_brands where supplier_id=$1", [s.id])).map((x) => x.name);
     ctx.state.results = ruleChecks(s, await jobSources(ctx.job.id), ctx.state, ctx.state.requested ?? [], portfolio);
+    const fit = (await one<{ fit: SupplierFit | null }>("select report->'usFit' as fit from supplier_screenings where supplier_id=$1 and is_current", [s.id]))?.fit;
+    if (fit && ["BLOCKED", "PARTIAL"].includes(fit.status)) ctx.state.results = (ctx.state.results as CheckResult[]).map((c) => (c.number === 17 && c.status === "WARNING" ? { ...c, explanation: `US selling fit from the latest screening: ${fit.summary} ${c.explanation}` } : c));
   },
   "valid.ai": async (ctx, { n }: { n: number[] }) => {
     const s = await getSupplier(ctx.job.supplier_id), results = ctx.state.results as CheckResult[];

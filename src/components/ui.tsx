@@ -9,6 +9,7 @@ const STATUS: Record<string, [keyof typeof TONE, any, string?]> = {
   CONDITIONAL: ["warn", AlertTriangle, "Conditional"], "PROCEED WITH CAUTION": ["warn", AlertTriangle, "Proceed with caution"], WARNING: ["warn", AlertTriangle, "Warning"], NEEDS_REVIEW: ["warn", CircleHelp, "Needs review"],
   "NO-GO": ["bad", XCircle], FAILED: ["bad", XCircle, "Failed"], REJECTED: ["bad", Ban, "Rejected"],
   UNVERIFIED: ["mute", CircleHelp, "Unverified"], "NOT APPLICABLE": ["mute", MinusCircle, "Not applicable"], CANCELLED: ["mute", MinusCircle, "Cancelled"], PENDING: ["mute", Clock, "Not decided"],
+  SELLABLE: ["good", CheckCircle2, "Can sell"], CHECK: ["warn", AlertTriangle, "Check first"], BLOCKED: ["bad", XCircle, "Not suitable"], PARTIAL: ["warn", AlertTriangle, "Partly suitable"], UNKNOWN: ["mute", CircleHelp, "Unknown"],
   High: ["info", null], Medium: ["mute", null], Low: ["mute", null], Active: ["info", null], Sourced: ["good", null], Paused: ["mute", null],
   EXACT: ["good", null, "Exact"], ALTERNATIVE_NAME: ["info", null, "Alternative name"], SPELLING_VARIATION: ["warn", null, "Spelling variation"], POSSIBLE_FALSE_MATCH: ["mute", null, "Possible false match"],
 };

@@ -2,6 +2,7 @@ import Papa from "papaparse";
 import { evaluations, listMatches, listSuppliers, listWanted, supplierDetail, type Params } from "./queries";
 import { query } from "./db";
 import { CHECKS } from "./checks";
+const FIT: Record<string, string> = { SELLABLE: "Can sell", CHECK: "Check first", BLOCKED: "Not suitable", UNKNOWN: "Unknown" };
 export type Table = { title: string; columns: string[]; rows: (string | number | null)[][] };
 const d = (v: any) => (v ? new Date(v).toISOString().slice(0, 10) : "");
 const join = (a: any) => (Array.isArray(a) ? a.join("; ") : "");
@@ -19,7 +20,8 @@ export async function tables(type: string, f: Params): Promise<Table[] | null> {
       { title: "Checks", columns: ["No.", "Check", "Category", "Status", "Confidence", "Explanation", "Evidence", "Source URLs", "Recommended action", "Changed by", "Change reason"], rows: v.checks.map((c: any) => [c.number, CHECKS[c.number - 1].name, CHECKS[c.number - 1].category, c.status, c.confidence, c.explanation, c.evidence.map((e: any) => `“${e.quote}”`).join(" "), join(c.evidence.map((e: any) => e.url)), c.recommended_action, c.overridden_name, c.override_reason]) }, src]; }
     const sc = s.screening; if (!sc) return null;
     return [
-      { title: "Summary", columns: ["Field", "Value"], rows: [["Supplier", s.supplier.name], ["Website", s.supplier.website], ["Country", s.supplier.country], ["Verdict", sc.verdict], ["Overall score", sc.overall_score], ["Credibility (of 10)", sc.credibility_score], ["Explanation", sc.report.explanation], ["Positive findings", join(sc.report.positives)], ["Negative findings", join(sc.report.negatives)], ["Unverified", join(sc.report.unverified)], ["Next steps", join(sc.report.nextSteps)], ["Limitations", join(sc.limitations)], ["Decision", s.supplier.decision], ["Screened", d(sc.created_at)]] },
+      { title: "Summary", columns: ["Field", "Value"], rows: [["Supplier", s.supplier.name], ["Website", s.supplier.website], ["Country", s.supplier.country], ["Verdict", sc.verdict], ["Overall score", sc.overall_score], ["Credibility (of 10)", sc.credibility_score], ["Explanation", sc.report.explanation], ["Amazon US selling fit", sc.report.usFit?.summary ?? "Not checked in this report"], ["Positive findings", join(sc.report.positives)], ["Negative findings", join(sc.report.negatives)], ["Unverified", join(sc.report.unverified)], ["Next steps", join(sc.report.nextSteps)], ["Limitations", join(sc.limitations)], ["Decision", s.supplier.decision], ["Screened", d(sc.created_at)]] },
+      ...(sc.report.usFit ? [{ title: "US selling fit", columns: ["Category", "Result", "Brands", "Reason", "Guidance URL"], rows: sc.report.usFit.rows.map((r: any) => [r.category, FIT[r.status], r.brands.join(", ") + (r.count > r.brands.length && r.brands.length ? ` and ${r.count - r.brands.length} more` : ""), r.reason, r.url ?? null]) }] : []),
       { title: "Brand portfolio", columns: ["Brand", "Category", "Score", "Verdict", "Portfolio /30", "Geographic /20", "Technical /20", "Amazon US /20", "Risk /10", "Wishlist priority", "Explanation", "Unverified", "Next steps", "Source URL"], rows: (await evaluations(sc.id)).map((e) => [e.name, e.facts.category, e.score, e.verdict, e.portfolio, e.geographic, e.technical, e.amazon, e.risk, e.wanted_priority, e.details.override ? `Changed by ${e.details.override.by}: ${e.details.override.reason}` : e.details.explanation, join(e.details.unverified), join(e.details.nextSteps), e.source_url]) }, src];
   }
   return null;
@@ -62,6 +64,7 @@ export async function toPdf(type: string, f: Params): Promise<{ name: string; bo
   } else {
     p(`${sc!.verdict}   ${sc!.overall_score}/100`, { size: 17, bold: true, color: C[sc!.verdict] }); p(`Credibility ${sc!.credibility_score}/10. ${sc!.report.explanation}`); if (sc!.override_reason) p(`Verdict changed from ${sc!.original_verdict}: ${sc!.override_reason}`);
     if (sc!.profile.description) { h("Company profile (AI summary of sources)"); p(sc!.profile.description); }
+    if (sc!.report.usFit) { h("Can we sell it on Amazon US?"); p(sc!.report.usFit.summary); sc!.report.usFit.rows.slice(0, 20).forEach((r: any) => { room(30); p(`${r.category}: ${FIT[r.status]}`, { bold: true, size: 9 }); p(r.reason, { size: 8.5, color: "#5b6675" }); }); }
     h("Positive findings"); list(sc!.report.positives, "None recorded."); h("Negative findings"); list(sc!.report.negatives, "None recorded."); h("Unverified information"); list(sc!.report.unverified, "None recorded."); h("Recommended next steps"); list(sc!.report.nextSteps, "None.");
     h("Credibility evidence"); sc!.credibility.forEach((c: any) => { room(26); p(`${c.label} ${c.points}/${c.max}: ${c.reason}`); });
     const ev = await evaluations(sc!.id); h(`Brand scores (${ev.length})`);

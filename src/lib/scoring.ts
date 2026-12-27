@@ -1,5 +1,6 @@
 import type { AppSettings } from "./settings";
 import { countryCode, EMBARGOED, HIGH_RISK, REGION_220 } from "./countries";
+import { categoryFit, type SupplierFit } from "./usfit";
 import { isProhibited, rulesFor, SELLER_CENTRAL } from "./rules";
 
 export type Status = "positive" | "negative" | "unverified";
@@ -100,9 +101,10 @@ export function scoreBrand(i: BrandInput, t: Pick<AppSettings, "goThreshold" | "
   const all = Object.values(dimensions).flatMap((d) => d.parts);
   const total = r1(Object.values(dimensions).reduce((s, d) => s + d.score, 0));
   const authorized = !!(f.authorizationEvidence || f.usRightsEvidence);
-  const blockers = [cc && EMBARGOED.has(cc) && "the supplier country is embargoed", f.voltage === "220-240V" && "the products are 220–240V only", banned && "Amazon prohibits or tightly restricts this category", f.riskEvidence && "a counterfeit or IP warning was found"].filter(Boolean) as string[];
+  const fit = categoryFit(catText || null, i.supplierCountry, f), listed = !!cc && EMBARGOED.has(cc) || f.voltage === "220-240V" || banned;
+  const blockers = [!listed && fit.status === "BLOCKED" && "it is not suitable for Amazon US from this country",cc && EMBARGOED.has(cc) && "the supplier country is embargoed", f.voltage === "220-240V" && "the products are 220–240V only", banned && "Amazon prohibits or tightly restricts this category", f.riskEvidence && "a counterfeit or IP warning was found"].filter(Boolean) as string[];
   let verdict: Verdict, explanation: string;
-  if (blockers.length) { verdict = "NO-GO"; explanation = `Scored ${total}/100, but ${blockers.join(" and ")}.`; }
+  if (blockers.length) { verdict = "NO-GO"; explanation = `Scored ${total}/100, but ${blockers.join(" and ")}.${!listed && fit.status === "BLOCKED" ? ` ${fit.reason}` : ""}`; }
   else if (total < t.conditionalThreshold) { verdict = "NO-GO"; explanation = `Scored ${total}/100, below the ${t.conditionalThreshold}-point minimum. This reflects low fit or missing evidence, not proof of a problem.`; }
   else if (total >= t.goThreshold && authorized) { verdict = "GO"; explanation = `Scored ${total}/100, with authorization claimed by the supplier. Confirm it with the brand before ordering.`; }
   else { verdict = "CONDITIONAL"; explanation = total >= t.goThreshold ? `Scored ${total}/100, but held at CONDITIONAL because no brand authorization evidence was found.` : `Scored ${total}/100. Resolve the open points before ordering.`; }
@@ -143,17 +145,19 @@ export function scoreCredibility(s: Signals): { score: number; parts: Part[] } {
   ];
   return { score: r1(parts.reduce((a, b) => a + b.points, 0)), parts };
 }
-export function supplierVerdict(brands: { score: number; verdict: Verdict; name: string }[], credibility: number, adverse: number, country: string | null, t: Pick<AppSettings, "goThreshold" | "conditionalThreshold">) {
+export function supplierVerdict(brands: { score: number; verdict: Verdict; name: string }[], credibility: number, adverse: number, country: string | null, t: Pick<AppSettings, "goThreshold" | "conditionalThreshold">, fit?: SupplierFit) {
   const top = [...brands].sort((a, b) => b.score - a.score).slice(0, 10);
   const avg = top.length ? top.reduce((s, b) => s + b.score, 0) / top.length : 0;
   const score = r1(top.length ? avg * 0.7 + credibility * 3 : credibility * 3);
   const cc = countryCode(country), go = brands.filter((b) => b.verdict === "GO").length;
   let verdict: Verdict, explanation: string;
   if (cc && EMBARGOED.has(cc)) { verdict = "NO-GO"; explanation = `${country} is under a comprehensive US embargo.`; }
+  else if (fit?.status === "BLOCKED") { verdict = "NO-GO"; explanation = `Not suitable for Amazon US. ${fit.summary}${brands.length ? "" : " No brands could be confirmed, so this is based on what the supplier says it sells."}`; }
   else if (!brands.length) { verdict = "CONDITIONAL"; explanation = "No brands could be confirmed, so the portfolio cannot be judged. Add a brand list or catalogue and scan again."; }
   else if (brands.every((b) => b.verdict === "NO-GO")) { verdict = "NO-GO"; explanation = `None of the ${brands.length} brands reached the minimum score.`; }
   else if (credibility < 3 && adverse > 0) { verdict = "NO-GO"; explanation = `Credibility is ${credibility}/10 and public complaints were found.`; }
+  else if (score < t.conditionalThreshold) { verdict = "NO-GO"; explanation = `The overall score is ${score}/100, below the ${t.conditionalThreshold}-point minimum. This reflects low fit or missing evidence, not proof of a problem.`; }
   else if (score >= t.goThreshold && credibility >= 6 && go) { verdict = "GO"; explanation = `${go} brand(s) scored GO and credibility is ${credibility}/10.`; }
   else { verdict = "CONDITIONAL"; explanation = `${go} of ${brands.length} brands scored GO and credibility is ${credibility}/10. Resolve the open points first.`; }
-  return { score, verdict, explanation: `${explanation} The overall score is 70% the average of the top ${top.length || 0} brand(s) and 30% credibility.` };
+  return { score, verdict, explanation: `${explanation} ${top.length ? `The overall score is 70% the average of the top ${top.length} brand(s) and 30% credibility.` : "The overall score counts credibility only."}` };
 }

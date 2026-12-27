@@ -14,4 +14,4 @@ export const countryName = (v: string | null | undefined) => { const c = country
 export const EMBARGOED = new Set(["CU", "IR", "KP"]);
 /** Extensive but not comprehensive US sanctions or export controls. */
 export const HIGH_RISK = new Set(["RU", "BY", "SY", "VE", "MM"]);
-export const REGION_220 = new Set("GB IE FR DE IT ES PT NL BE AT CH DK SE NO FI PL CZ SK HU RO BG GR HR SI EE LV LT IN PK BD CN HK SG MY ID TH VN AU NZ ZA AE SA QA KW OM BH EG TR IL KE NG KR PH LK UA RU".split(" "));
+export const REGION_220 = new Set("GB IE FR DE IT ES PT NL BE AT CH DK SE NO FI PL CZ SK HU RO BG GR HR SI EE LV LT IN PK BD CN HK SG MY ID TH VN AU NZ ZA AE SA QA KW OM BH EG TR IL KE NG KR PH LK UA RU CY LU MT IS LI MC RS BA ME MK AL MD BY GE AM AZ KZ UZ KG NP MO MM KH LA AR CL UY PY BO PE JO LB IQ SY IR MA TN DZ LY GH TZ UG ZM ZW ET SN CI CM".split(" "));

@@ -102,6 +102,9 @@ describe("files", () => {
     const x = await toXlsx((await tables("supplier", { id: sid }))!); expect(zipSize(x)).toBeGreaterThan(100); const back = await readTable(new File([new Uint8Array(x)], "r.xlsx")); expect(back.flat()).toContain("Bosch"); expect(back.flat()).toContain("https://harbor.com");
     expect(wantedRows(await readTable(new File([csv], "w.csv")))[0].priority).toBe("High");
     for (const t of ["supplier", "validation"]) { const p = (await toPdf(t, { id: sid }))!.body; expect(p.subarray(0, 5).toString()).toBe("%PDF-"); const { extractText } = await import("unpdf"); const { text } = await extractText(new Uint8Array(p), { mergePages: true }); expect(text).toContain("Harbor"); expect(text).toContain("Sources"); expect(text).toContain("Limitations"); }
+    const { supplierFit } = await import("@/lib/usfit"), fit = supplierFit([{ name: "Hager", facts: { category: "Circuit Breakers" } }], null, "Cyprus");
+    await query("update supplier_screenings set report=report||$2::jsonb where supplier_id=$1", [sid, JSON.stringify({ usFit: fit })]);
+    const fitPdf = await (await import("unpdf")).extractText(new Uint8Array((await toPdf("supplier", { id: sid }))!.body), { mergePages: true }); expect(fitPdf.text).toContain("Circuit Breakers: Not suitable"); expect(toCsv((await tables("supplier", { id: sid }))!)).toContain("Not suitable");
     const r = await exportGet(new Request("http://x/a?format=pdf&id=" + sid), { params: Promise.resolve({ type: "supplier" }) }); expect(r.status).toBe(200); expect(r.headers.get("content-disposition")).toMatch(/\.pdf"$/);
   });
 });

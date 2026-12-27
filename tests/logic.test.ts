@@ -172,3 +172,26 @@ it("does not accept weak proof as verified", () => {
   expect(g(15, [e("https://x.com", "Credit card", false)]).status).toBe("UNVERIFIED");
   const s = { name: "Emery Jensen Distribution", domain: "emeryjensen.com" }; expect(ownSite("http://emeryjensendistribution.com/a", s)).toBe(true); expect(ownSite("https://www.acehardware.com", s)).toBe(false); expect(ownSite("https://shop.emeryjensen.com", s)).toBe(true);
 });
+import { categoryFit, supplierFit } from "@/lib/usfit";
+describe("US selling fit", () => {
+  const q = { quote: "110-120V", url: "https://x.com" }, b = (name: string, category: string | null, o = {}) => ({ name, facts: { ...emptyFacts(), category, ...o } });
+  it("judges category together with country", () => {
+    const s = (c: string | null, country: string, f = {}) => categoryFit(c, country, f).status;
+    for (const c of ["Circuit Breakers", "Power Tools", "LED Lighting", "Kitchen Appliances", "Network Equipment", "Pesticides"]) expect(s(c, "Germany"), c).toBe("BLOCKED");
+    expect(s("Circuit Breakers", "Cyprus")).toBe("BLOCKED"); expect(s("Circuit Breakers", "United States")).toBe("SELLABLE"); expect(s("Power Tools", "Canada")).toBe("CHECK");
+    expect(s("Power Tools", "Germany", { voltage: "110-120V", voltageEvidence: q })).toBe("CHECK"); expect(s("Memory & Storage", "Netherlands", { electrical: "yes" })).toBe("CHECK");
+    expect(s("Hand Tools", "Germany")).not.toBe("BLOCKED"); expect(s("Stationery", "Germany")).toBe("SELLABLE"); expect(s("Water Pumps", "Germany", { electrical: "yes" })).toBe("BLOCKED"); expect(s(null, "Germany")).toBe("UNKNOWN");
+  });
+  it("rejects a European electrical supplier even when no brands were found", () => {
+    const f = supplierFit([], { product_categories: ["electrical devices", "control devices", "components for residential installations"], description: "Wholesale of electrical and control devices" }, "Cyprus");
+    expect(f.status).toBe("BLOCKED"); expect(f.rows.some((r) => r.status === "SELLABLE")).toBe(false); const v = supplierVerdict([], 5, 0, "Cyprus", T, f); expect(v.verdict).toBe("NO-GO"); expect(v.explanation).toContain("220–240V");
+  });
+  it("keeps mixed suppliers open for the categories that work", () => {
+    expect(supplierFit([b("A", "Stationery"), b("B", "Toys"), b("C", "Power Tools")], null, "Germany").status).toBe("PARTIAL");
+    expect(supplierFit([b("A", "Dog Toys"), b("B", "Stationery")], null, "Germany").status).toBe("CHECK"); expect(supplierFit([], null, "Germany").status).toBe("UNKNOWN");
+  });
+  it("does not let a wishlist match rescue a blocked brand", () => {
+    const r = scoreBrand(input({ supplierCountry: "Germany", facts: { ...emptyFacts(), category: "Power Tools", electrical: "yes", classifiedBy: "ai" }, wish: { matchType: "EXACT", confidence: 100, priority: "High" } }), T);
+    expect(r.verdict).toBe("NO-GO"); expect(r.explanation).toContain("120V");
+  });
+});
