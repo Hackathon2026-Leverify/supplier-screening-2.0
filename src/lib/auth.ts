@@ -30,7 +30,7 @@ export const currentUser = cache(async (): Promise<User | null> => {
   if (!t) return null;
   return (await one<User>(
     `select u.id,u.email,u.name,u.role,u.must_change_password from sessions s join users u on u.id=s.user_id
-     where s.token_hash=$1 and s.expires_at>now() and u.active`, [sha256(t)])) ?? null;
+     where s.token_hash=$1 and s.expires_at>now() and u.active and u.approval='APPROVED'`, [sha256(t)])) ?? null;
 });
 /** For pages. */
 export async function requirePage(p: Permission = "view"): Promise<User> {
@@ -49,11 +49,11 @@ export async function requireUser(p: Permission): Promise<User> {
   if (!can(u.role, p)) throw new AppError("Your role does not allow this action.", 403);
   return u;
 }
-export async function rateLimit(key: string, max: number, seconds: number) {
+export async function rateLimit(key: string, max: number, seconds: number, message = "Too many requests. Wait a few minutes and try again.") {
   const r = await one<{ count: number }>(
     `insert into rate_limits(key,count,reset_at) values($1,1,now()+make_interval(secs=>$2))
      on conflict(key) do update set count=case when rate_limits.reset_at<now() then 1 else rate_limits.count+1 end,
        reset_at=case when rate_limits.reset_at<now() then excluded.reset_at else rate_limits.reset_at end
      returning count`, [key, seconds]);
-  if (r!.count > max) throw new AppError("Too many requests. Wait a few minutes and try again.", 429);
+  if (r!.count > max) throw new AppError(message, 429);
 }

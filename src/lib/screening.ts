@@ -98,7 +98,7 @@ export const screeningHandlers: Record<string, Handler> = {
     const src = await jobSources(ctx.job.id), pages = src.filter((x) => x.source_type === "supplier_site");
     for (const p of pages) for (const b of p.meta.brands ?? []) put(b, "website", p.url);
     // Wishlist names count only when a page shows them as their own label or line, not in passing text.
-    const wanted = await query<{ name: string }>("select name from wanted_brands"), byNorm = new Map(wanted.map((w) => [normalizeBrand(w.name), w.name]));
+    const wanted = await query<{ name: string }>("select name from wanted_brands where workspace is not distinct from (select workspace from suppliers where id=$1)", [ctx.job.supplier_id]), byNorm = new Map(wanted.map((w) => [normalizeBrand(w.name), w.name]));
     for (const p of pages) for (const l of [...(p.meta.labels ?? []), ...p.content.split("\n")]) if (l.length < 50) { const w = byNorm.get(normalizeBrand(l)); if (w) put(w, "website", p.url); }
     ctx.state.brands = [...brands.values()];
     const texts = [...src.filter((x) => x.source_type === "upload" && x.meta.freeText), ...[...pages].sort((a, b) => rank(b) - rank(a))];
@@ -142,7 +142,7 @@ export const screeningHandlers: Record<string, Handler> = {
     await saveBrands(ctx.job.supplier_id, list);
   },
   "screen.plan": async (ctx) => {
-    const wanted = await query("select id,name,aliases,priority,category,subcategory from wanted_brands where status<>'Paused'");
+    const wanted = await query("select id,name,aliases,priority,category,subcategory from wanted_brands where status<>'Paused' and workspace is not distinct from (select workspace from suppliers where id=$1)", [ctx.job.supplier_id]);
     const ix = new BrandIndex(ctx.state.brands as Brand[]), wish: Record<string, any> = {};
     for (const w of wanted) for (const { item, match } of ix.find(w as any)) {
       const k = normalizeBrand(item.name);
@@ -207,8 +207,8 @@ export const screeningHandlers: Record<string, Handler> = {
     });
     const conflicts = conflict ? [`The form says ${s.country}, but a source places the company in ${hq}.`] : [];
     const country = s.country ?? hq;
-    const cats = (await query<{ c: string }>("select distinct category as c from wanted_brands where category is not null")).map((x) => x.c);
-    const size = (await one<{ n: number }>("select count(*)::int n from wanted_brands"))!.n;
+    const cats = (await query<{ c: string }>("select distinct category as c from wanted_brands where category is not null and workspace is not distinct from (select workspace from suppliers where id=$1)", [s.id])).map((x) => x.c);
+    const size = (await one<{ n: number }>("select count(*)::int n from wanted_brands where workspace is not distinct from (select workspace from suppliers where id=$1)", [s.id]))!.n;
     const siteSrc = src.filter((x) => x.source_type === "supplier_site" || x.source_type === "upload");
     const live = (st.brands as Brand[]).filter((b) => !b.dropped);
     const dropped = (st.brands as Brand[]).filter((b) => b.dropped);
@@ -220,7 +220,8 @@ export const screeningHandlers: Record<string, Handler> = {
       const claim = claimFor(b.name, siteSrc);
       facts.authorizationEvidence ??= claim.auth; facts.usRightsEvidence ??= claim.us;
       const mentions = siteSrc.reduce((n, x) => n + snippetsAround(b.name, x.content, 3).length, 0);
-      const res = scoreBrand({ brand: b.name, facts, wish: w ? { matchType: w.match.type, confidence: w.match.confidence, priority: w.priority } : null, wantedCategories: cats, wishlistSize: size, strategy: cfg.strategy, productCount: b.count, mentions, supplierCountry: country, supplierType: s.supplier_type, credibility: cred.score, conflicts }, cfg);
+      const res = scoreBrand({ brand: b.name, facts, wish: w ? { matchType: w.match.type, confidence: w.match.confidence, priority: w.priority } : null, wantedCategories: cats, wishlistSize: size, // The strategy in Settings is the company's own, so it never shapes an outside user's report.
+        strategy: s.workspace ? "" : cfg.strategy, productCount: b.count, mentions, supplierCountry: country, supplierType: s.supplier_type, credibility: cred.score, conflicts }, cfg);
       return { b, k, facts, res };
     });
     const fit = supplierFit(scored.map((x) => ({ name: x.b.name, facts: x.facts })), st.profile, country);

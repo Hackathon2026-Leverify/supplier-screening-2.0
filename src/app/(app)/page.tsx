@@ -3,10 +3,10 @@ import { Activity, Bars, Split, Trend } from "@/components/charts";
 import { btn, Card, Empty, Hero, Status } from "@/components/ui";
 import { requirePage } from "@/lib/auth";
 import { dateTime } from "@/lib/cn";
-import { can } from "@/lib/permissions";
+import { can, workspaceOf } from "@/lib/permissions";
 import { dashboard } from "@/lib/queries";
 export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
-  const u = await requirePage(), d = await dashboard(), k = d.k, sp = await searchParams;
+  const u = await requirePage(), d = await dashboard(workspaceOf(u)), k = d.k, sp = await searchParams;
   const main = [["Suppliers screened", k.screened, "/suppliers"], ["Need manual review", k.review, "/suppliers?review=1"], ["Awaiting validation", k.awaiting, "/validation?validation=none"], ["High-priority matches", k.high, "/brands?tab=matches&priority=High&status=CONFIRMED"]] as const;
   const more = [["Approved", k.approved, "/suppliers?decision=APPROVED"], ["Rejected", k.rejected, "/suppliers?decision=REJECTED"], ["Validation reports", k.validations, "/validation"], ["Wishlist brands", k.wishlist, "/brands"], ["Confirmed matches", k.matches, "/brands?tab=matches&status=CONFIRMED"], ["Uncertain matches", k.uncertain, "/brands?tab=matches&status=NEEDS_REVIEW"], ["Brands discovered", k.discovered, "/suppliers?sort=brands"]] as const;
   return <><Hero title="Dashboard" action={can(u.role, "research") && <><Link className={btn()} href="/brands">Add wishlist brands</Link><Link className={btn("primary")} href="/screen">Screen a supplier</Link></>} />

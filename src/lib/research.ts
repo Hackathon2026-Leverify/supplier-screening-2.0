@@ -6,7 +6,7 @@ import { task, type Ctx, type Handler } from "./jobs";
 import { getSecret, getSettings } from "./settings";
 import { tokens } from "./matching";
 
-export type Supplier = { id: string; name: string; website: string | null; domain: string | null; country: string | null; supplier_type: string; contact_email: string | null; notes: string | null };
+export type Supplier = { id: string; name: string; website: string | null; domain: string | null; country: string | null; supplier_type: string; contact_email: string | null; notes: string | null; workspace: string | null };
 export type Source = { id: string; url: string; title: string | null; source_type: string; query: string | null; content: string; meta: any; retrieved_at: string };
 export const getSupplier = async (id: string) => (await one<Supplier>("select * from suppliers where id=$1", [id]))!;
 export const jobSources = (jobId: string) => query<Source>("select * from research_sources where job_id=$1 order by retrieved_at,id", [jobId]);

@@ -78,16 +78,16 @@ describe("research records", () => {
     const l = (await query("select * from audit_logs where action='validation.check_overridden' order by created_at"))[0]; expect(l).toMatchObject({ user_name: "manager", previous_value: { status: "VERIFIED" }, new_value: { status: "FAILED", verdict: "NO-GO" } }); expect(l.created_at).toBeTruthy();
     expect(await A.overrideCheck(await c(7), "FAILED", "why", "javascript:alert(1)")).toMatchObject({ ok: false });
     good(await A.overrideBrand((await one("select id from brand_evaluations"))!.id, { portfolio: 30, geographic: 20, technical: 20, amazon: 10, risk: 5 }, "GO", "Letter seen")); expect((await one("select score,verdict from brand_evaluations"))).toEqual({ score: 85, verdict: "GO" });
-    good(await A.decideSupplier(sid, "APPROVED", "Checked")); expect((await dashboard()).k).toMatchObject({ approved: 1, review: 0, screened: 1, validations: 1, discovered: 1 });
+    good(await A.decideSupplier(sid, "APPROVED", "Checked")); expect((await dashboard(null)).k).toMatchObject({ approved: 1, review: 0, screened: 1, validations: 1, discovered: 1 });
   });
   it("imports a wishlist, matches it to stored research and reviews matches", async () => {
     await as("researcher"); const f = new FormData(); f.set("file", new File(["\uFEFFBrand,Category,Priority,Aliases\nBOSCH,Tools,high,\nBosh,Tools,low,\nMakita,Tools,,\nMakita,Tools,,\n"], "w.csv"));
     expect(good(await A.importWanted(f))).toMatchObject({ added: 3, matches: 2 }); expect((await one("select count(*)::int n from research_jobs"))!.n).toBe(0);
     expect(good(await A.pasteWanted("Bosch\nDewalt, Stanley", "Tools", "High"))).toMatchObject({ added: 2, skipped: 1 });
-    const m = await listMatches({}); expect(m.rows[0]).toMatchObject({ brand: "BOSCH", supplier: "Harbor – 海 Trade", brand_score: 55, credibility_score: 6.2, status: "CONFIRMED" });
+    const m = await listMatches(null, {}); expect(m.rows[0]).toMatchObject({ brand: "BOSCH", supplier: "Harbor – 海 Trade", brand_score: 55, credibility_score: 6.2, status: "CONFIRMED" });
     const weak = m.rows.find((x) => x.brand === "Bosh")!; expect(weak.status).toBe("NEEDS_REVIEW"); good(await A.reviewMatch(weak.id, "REJECTED"));
     const { matchSupplier } = await import("@/lib/match-store"); await matchSupplier(sid); expect((await one("select status from brand_matches where id=$1", [weak.id]))!.status).toBe("REJECTED");
-    expect((await listWanted({ matched: "no" })).total).toBe(4); expect((await listSuppliers({ q: "100%_' or 1=1--" })).total).toBe(0); expect((await listSuppliers({ sort: "x; drop table users", page: "-4" })).total).toBe(1); expect(await supplierDetail("nope")).toBeNull();
+    expect((await listWanted(null, { matched: "no" })).total).toBe(4); expect((await listSuppliers(null, { q: "100%_' or 1=1--" })).total).toBe(0); expect((await listSuppliers(null, { sort: "x; drop table users", page: "-4" })).total).toBe(1); expect(await supplierDetail(null, "nope")).toBeNull();
   });
   it("records notes and mentions", async () => { await as("researcher"); const m = (await one("select id from users where role='manager'"))!.id; good(await A.addNote(sid, "review", "Look", [m])); expect((await one("select mentions from supplier_notes"))!.mentions).toEqual([m]); });
 });
@@ -98,13 +98,13 @@ describe("files", () => {
   });
   it("exports CSV, Excel and PDF that open again", async () => {
     await as("viewer"); await query("insert into wanted_brands(name,normalized,priority) values('=1+1','x','High')");
-    const csv = toCsv((await tables("wishlist", {}))!); expect(csv).toContain("'=1+1");
-    const x = await toXlsx((await tables("supplier", { id: sid }))!); expect(zipSize(x)).toBeGreaterThan(100); const back = await readTable(new File([new Uint8Array(x)], "r.xlsx")); expect(back.flat()).toContain("Bosch"); expect(back.flat()).toContain("https://harbor.com");
+    const csv = toCsv((await tables(null, "wishlist", {}))!); expect(csv).toContain("'=1+1");
+    const x = await toXlsx((await tables(null, "supplier", { id: sid }))!); expect(zipSize(x)).toBeGreaterThan(100); const back = await readTable(new File([new Uint8Array(x)], "r.xlsx")); expect(back.flat()).toContain("Bosch"); expect(back.flat()).toContain("https://harbor.com");
     expect(wantedRows(await readTable(new File([csv], "w.csv")))[0].priority).toBe("High");
-    for (const t of ["supplier", "validation"]) { const p = (await toPdf(t, { id: sid }))!.body; expect(p.subarray(0, 5).toString()).toBe("%PDF-"); const { extractText } = await import("unpdf"); const { text } = await extractText(new Uint8Array(p), { mergePages: true }); expect(text).toContain("Harbor"); expect(text).toContain("Sources"); expect(text).toContain("Limitations"); }
+    for (const t of ["supplier", "validation"]) { const p = (await toPdf(null, t, { id: sid }))!.body; expect(p.subarray(0, 5).toString()).toBe("%PDF-"); const { extractText } = await import("unpdf"); const { text } = await extractText(new Uint8Array(p), { mergePages: true }); expect(text).toContain("Harbor"); expect(text).toContain("Sources"); expect(text).toContain("Limitations"); }
     const { supplierFit } = await import("@/lib/usfit"), fit = supplierFit([{ name: "Hager", facts: { category: "Circuit Breakers" } }], null, "Cyprus");
     await query("update supplier_screenings set report=report||$2::jsonb where supplier_id=$1", [sid, JSON.stringify({ usFit: fit })]);
-    const fitPdf = await (await import("unpdf")).extractText(new Uint8Array((await toPdf("supplier", { id: sid }))!.body), { mergePages: true }); expect(fitPdf.text).toContain("Circuit Breakers: Not suitable"); expect(toCsv((await tables("supplier", { id: sid }))!)).toContain("Not suitable");
+    const fitPdf = await (await import("unpdf")).extractText(new Uint8Array((await toPdf(null, "supplier", { id: sid }))!.body), { mergePages: true }); expect(fitPdf.text).toContain("Circuit Breakers: Not suitable"); expect(toCsv((await tables(null, "supplier", { id: sid }))!)).toContain("Not suitable");
     const r = await exportGet(new Request("http://x/a?format=pdf&id=" + sid), { params: Promise.resolve({ type: "supplier" }) }); expect(r.status).toBe(200); expect(r.headers.get("content-disposition")).toMatch(/\.pdf"$/);
   });
 });
@@ -123,11 +123,11 @@ describe("backup", () => {
 describe("assistant", () => {
   const Q: [string, string, any][] = [["Which suppliers carry the most brands from our wishlist?", "search_suppliers", { sort: "matches" }], ["Show me all suppliers in the United States.", "search_suppliers", { country: "United States" }], ["Which suppliers carry electronics brands?", "search_suppliers", { brand_or_category: "electronic" }], ["Which suppliers have the highest credibility scores?", "search_suppliers", { sort: "credibility" }], ["Which suppliers have not completed validation?", "search_suppliers", { validation: "none" }], ["Which brands do we want but have not found suppliers for?", "search_wishlist", { matched: "no" }], ["Which suppliers have multiple high-priority brand matches?", "search_suppliers", { sort: "priority" }], ["Why did Bosch receive a low score?", "explain_brand_score", { brand: "Bosch" }], ["Show all suppliers with authorization concerns.", "search_suppliers", { authorization_concerns: "yes" }], ["Which suppliers have the strongest brand portfolios?", "search_suppliers", { sort: "score" }], ["What are the biggest risks identified in our supplier database?", "risk_overview", {}]];
   it("routes every example question without AI, using real records", async () => {
-    for (const [q, t, a] of Q) { expect(route(q), q).toEqual([t, a]); await TOOLS[t].run(a); }
+    for (const [q, t, a] of Q) { expect(route(q), q).toEqual([t, a]); await TOOLS[t].run(a, null); }
     const u = (await one("select id,role from users where role='viewer'"))! as any, r = await answer(u, "Show me all suppliers in the United States."); expect(r.content).toContain("Harbor"); expect(r.records[0].href).toBe(`/suppliers/${sid}`);
     const name = (await one("select name from suppliers where id=$1", [sid]))!.name, v = await answer(u, `Summarise the validation result for ${name}.`); expect(v.content).toContain("**Validation:**"); expect(v.content).not.toContain("awaiting validation"); expect(v.content).not.toMatch(/No concern found[^\n]*fraud allegations/); expect(v.records[0].href).toBe(`/suppliers/${sid}`);
-    for (const [q] of Q) expect((await plan(q))[0][0], q).not.toBe("supplier_report"); expect(await plan(`Why did Bosch score low at ${name}?`)).toEqual([["explain_brand_score", { brand: "Bosch", supplier: name }]]);
-    expect((await TOOLS.supplier_report.run({ supplier: "Nonexistent" })).data).toHaveProperty("error"); for (const t of Object.values(TOOLS)) await t.run({});
+    for (const [q] of Q) expect((await plan(q, null))[0][0], q).not.toBe("supplier_report"); expect(await plan(`Why did Bosch score low at ${name}?`, null)).toEqual([["explain_brand_score", { brand: "Bosch", supplier: name }]]);
+    expect((await TOOLS.supplier_report.run({ supplier: "Nonexistent" }, null)).data).toHaveProperty("error"); for (const t of Object.values(TOOLS)) await t.run({}, null);
   });
   it("does not accept an AI answer that skipped the database", async () => {
     process.env.AI_API_KEY = "k"; let n = 0; const u = (await one("select id,role from users where role='viewer'"))! as any;

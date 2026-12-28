@@ -1,19 +1,20 @@
 import Papa from "papaparse";
 import { evaluations, listMatches, listSuppliers, listWanted, supplierDetail, type Params } from "./queries";
-import { query } from "./db";
+import { query, wsParam } from "./db";
+import type { Workspace } from "./permissions";
 import { CHECKS } from "./checks";
 const FIT: Record<string, string> = { SELLABLE: "Can sell", CHECK: "Check first", BLOCKED: "Not suitable", UNKNOWN: "Unknown" };
 export type Table = { title: string; columns: string[]; rows: (string | number | null)[][] };
 const d = (v: any) => (v ? new Date(v).toISOString().slice(0, 10) : "");
 const join = (a: any) => (Array.isArray(a) ? a.join("; ") : "");
 const ALL = 100000;
-export async function tables(type: string, f: Params): Promise<Table[] | null> {
-  if (type === "suppliers") return [{ title: "Suppliers", columns: ["Supplier", "Website", "Country", "Type", "Overall score", "Credibility", "Verdict", "Validation", "Decision", "Brands", "Confirmed matches", "High-priority matches", "Screened"], rows: (await listSuppliers({ ...f, page: "1" }, ALL)).rows.map((s) => [s.name, s.website, s.country, s.supplier_type, s.overall_score, s.credibility_score, s.verdict, s.validation_verdict ?? "Not validated", s.decision, s.brand_count, s.match_count, s.high_matches, d(s.screened_at)]) }];
-  if (type === "wishlist") return [{ title: "Wishlist", columns: ["Brand", "Category", "Subcategory", "Website", "Priority", "Marketplace", "Status", "Aliases", "Notes", "Date added", "Confirmed suppliers", "Uncertain matches"], rows: (await listWanted({ ...f, page: "1" }, ALL)).rows.map((w) => [w.name, w.category, w.subcategory, w.website, w.priority, w.marketplace, w.status, join(w.aliases), w.notes, d(w.created_at), w.confirmed, w.uncertain]) }];
-  if (type === "matches") return [{ title: "Brand matches", columns: ["Brand", "Priority", "Found as", "Supplier", "Country", "Website", "Match type", "Confidence %", "Status", "Brand score", "Brand verdict", "Supplier verdict", "Credibility", "Screened"], rows: (await listMatches({ ...f, page: "1" }, ALL)).rows.map((m) => [m.brand, m.priority, m.found_name, m.supplier, m.country, m.website, m.match_type, m.confidence, m.status, m.brand_score, m.brand_verdict, m.supplier_verdict, m.credibility_score, d(m.screened_at)]) }];
-  if (type === "research") return [{ title: "Research sources", columns: ["Supplier", "Source type", "Title", "URL", "Search query", "Retrieved (UTC)"], rows: (await query(`select s.name,r.source_type,r.title,r.url,r.query,r.retrieved_at from research_sources r join suppliers s on s.id=r.supplier_id ${f.id ? "where s.id=$1" : ""} order by r.retrieved_at desc limit ${ALL}`, f.id ? [f.id] : [])).map((r) => [r.name, r.source_type, r.title, r.url, r.query, new Date(r.retrieved_at).toISOString()]) }];
+export async function tables(ws: Workspace, type: string, f: Params): Promise<Table[] | null> {
+  if (type === "suppliers") return [{ title: "Suppliers", columns: ["Supplier", "Website", "Country", "Type", "Overall score", "Credibility", "Verdict", "Validation", "Decision", "Brands", "Confirmed matches", "High-priority matches", "Screened"], rows: (await listSuppliers(ws, { ...f, page: "1" }, ALL)).rows.map((s) => [s.name, s.website, s.country, s.supplier_type, s.overall_score, s.credibility_score, s.verdict, s.validation_verdict ?? "Not validated", s.decision, s.brand_count, s.match_count, s.high_matches, d(s.screened_at)]) }];
+  if (type === "wishlist") return [{ title: "Wishlist", columns: ["Brand", "Category", "Subcategory", "Website", "Priority", "Marketplace", "Status", "Aliases", "Notes", "Date added", "Confirmed suppliers", "Uncertain matches"], rows: (await listWanted(ws, { ...f, page: "1" }, ALL)).rows.map((w) => [w.name, w.category, w.subcategory, w.website, w.priority, w.marketplace, w.status, join(w.aliases), w.notes, d(w.created_at), w.confirmed, w.uncertain]) }];
+  if (type === "matches") return [{ title: "Brand matches", columns: ["Brand", "Priority", "Found as", "Supplier", "Country", "Website", "Match type", "Confidence %", "Status", "Brand score", "Brand verdict", "Supplier verdict", "Credibility", "Screened"], rows: (await listMatches(ws, { ...f, page: "1" }, ALL)).rows.map((m) => [m.brand, m.priority, m.found_name, m.supplier, m.country, m.website, m.match_type, m.confidence, m.status, m.brand_score, m.brand_verdict, m.supplier_verdict, m.credibility_score, d(m.screened_at)]) }];
+  if (type === "research") return [{ title: "Research sources", columns: ["Supplier", "Source type", "Title", "URL", "Search query", "Retrieved (UTC)"], rows: (await query(`select s.name,r.source_type,r.title,r.url,r.query,r.retrieved_at from research_sources r join suppliers s on s.id=r.supplier_id where s.workspace is not distinct from $1::uuid ${f.id ? "and s.id=$2" : ""} order by r.retrieved_at desc limit ${ALL}`, f.id ? [wsParam(ws), f.id] : [wsParam(ws)])).map((r) => [r.name, r.source_type, r.title, r.url, r.query, new Date(r.retrieved_at).toISOString()]) }];
   if (type === "supplier" || type === "validation") {
-    const s = await supplierDetail(f.id ?? ""); if (!s) return null;
+    const s = await supplierDetail(ws, f.id ?? ""); if (!s) return null;
     const src: Table = { title: "Sources", columns: ["Type", "Title", "URL", "Retrieved (UTC)"], rows: s.sources.map((r: any) => [r.source_type, r.title, r.url, new Date(r.retrieved_at).toISOString()]) };
     if (type === "validation") { const v = s.validation; if (!v) return null; return [
       { title: "Validation", columns: ["Field", "Value"], rows: [["Supplier", s.supplier.name], ["Verdict", v.verdict], ["Reason", v.summary.reason], ["Validated", d(v.created_at)], ["Requested brands", join(v.requested_brands)], ["Limitations", join(v.limitations)]] },
@@ -36,8 +37,8 @@ export async function toXlsx(t: Table[]): Promise<Buffer> {
   return (await write(sheets as any)).toBuffer();
 }
 const latin = (s: unknown) => String(s ?? "").replace(/[–—]/g, "-").replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/…/g, "...").normalize("NFC").replace(/[^\x09\x0a\x20-\x7e\xa0-\xff]/g, "?");
-export async function toPdf(type: string, f: Params): Promise<{ name: string; body: Buffer } | null> {
-  const s = await supplierDetail(f.id ?? ""), v = s?.validation, sc = s?.screening;
+export async function toPdf(ws: Workspace, type: string, f: Params): Promise<{ name: string; body: Buffer } | null> {
+  const s = await supplierDetail(ws, f.id ?? ""), v = s?.validation, sc = s?.screening;
   if (!s || (type === "validation" ? !v : !sc)) return null;
   const { default: PDF } = await import("pdfkit");
   const doc = new PDF({ size: "LETTER", margin: 50, bufferPages: true, info: { Title: latin(`${s.supplier.name} report`) } }), chunks: Buffer[] = [];

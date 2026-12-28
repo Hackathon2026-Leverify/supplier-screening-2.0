@@ -7,11 +7,11 @@ import { requirePage } from "@/lib/auth";
 import { dateTime } from "@/lib/cn";
 import { CHECK_STATUSES, CHECKS } from "@/lib/checks";
 import { one } from "@/lib/db";
-import { can } from "@/lib/permissions";
+import { can, workspaceOf } from "@/lib/permissions";
 import { validationDetail } from "@/lib/queries";
 export const metadata = { title: "Validation report" };
 export default async function Page({ params }: { params: Promise<{ id: string }> }) {
-  const u = await requirePage(), { id } = await params, s = /^[0-9a-f-]{36}$/i.test(id) ? await one("select id,name from suppliers where id=$1", [id]) : null; if (!s) notFound();
+  const u = await requirePage(), { id } = await params, s = /^[0-9a-f-]{36}$/i.test(id) ? await one("select id,name from suppliers where id=$1 and workspace is not distinct from $2::uuid", [id, workspaceOf(u)]) : null; if (!s) notFound();
   const v = await validationDetail(id), cats = [...new Set(CHECKS.map((c) => c.category))];
   return <><Hero theme="mountain" title={s.name} action={<><Link className={btn()} href={`/suppliers/${id}`}>Supplier record</Link>{can(u.role, "research") && <ValidateButton id={id} again={!!v} primary={!v} />}</>}>Validation report</Hero>
     {!v ? <Card><Empty title="Not validated yet">Run the 17 checks to get a verdict.</Empty></Card> : <div className="space-y-5"><Card title="Overall verdict" action={<ExportMenu type="validation" params={{ id }} pdf />}><Status v={v.verdict} big /><p className="mt-3 max-w-prose">{v.summary.reason}</p><p className="mt-1 text-[13px] text-muted">Checked {dateTime(v.created_at)}{v.requested_brands.length > 0 && `. Requested brands: ${v.requested_brands.join(", ")}`}</p><ul className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm">{CHECK_STATUSES.map((x) => <li key={x} className="flex items-center gap-2"><Status v={x} /><span className="num">{v.summary.counts[x] ?? 0}</span></li>)}</ul></Card>

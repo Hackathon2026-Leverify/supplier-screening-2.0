@@ -2,6 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import type { Workspace } from "./permissions";
+
 export type Row = Record<string, any>;
 export interface Q { query<T = Row>(sql: string, params?: unknown[]): Promise<T[]>; }
 export interface Database extends Q { tx<T>(fn: (q: Q) => Promise<T>): Promise<T>; kind: "postgres" | "embedded"; }
@@ -101,5 +103,15 @@ export function getDb(): Promise<Database> {
 export const query = async <T = Row>(sql: string, params?: unknown[]) => (await getDb()).query<T>(sql, params);
 export const one = async <T = Row>(sql: string, params?: unknown[]) => (await query<T>(sql, params))[0] as T | undefined;
 export const tx = async <T>(fn: (q: Q) => Promise<T>) => (await getDb()).tx(fn);
+/** Stops a query that forgot to say whose records it wants, instead of falling back to the company's. */
+export function wsParam(ws: Workspace): Workspace {
+  if (ws !== null && (typeof ws !== "string" || !/^[0-9a-f-]{36}$/i.test(ws))) throw new Error("A workspace is required.");
+  return ws;
+}
+/** Put before a SELECT, with the workspace as $1. Every table name then holds that workspace's rows only. */
+export const SCOPED = `with suppliers as (select * from suppliers where workspace is not distinct from $1::uuid), wanted_brands as (select * from wanted_brands where workspace is not distinct from $1::uuid),
+  supplier_brands as (select x.* from supplier_brands x join suppliers s on s.id=x.supplier_id), supplier_screenings as (select x.* from supplier_screenings x join suppliers s on s.id=x.supplier_id),
+  supplier_validations as (select x.* from supplier_validations x join suppliers s on s.id=x.supplier_id), research_jobs as (select x.* from research_jobs x join suppliers s on s.id=x.supplier_id),
+  brand_matches as (select x.* from brand_matches x join wanted_brands w on w.id=x.wanted_brand_id join supplier_brands b on b.id=x.supplier_brand_id) `;
 /** Serialise a value for a jsonb column (needed for arrays, which drivers treat as Postgres arrays). */
 export const J = (v: unknown) => JSON.stringify(v ?? null);

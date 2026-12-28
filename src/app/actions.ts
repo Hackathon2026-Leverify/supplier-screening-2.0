@@ -7,7 +7,7 @@ import { J, one, query, tx } from "@/lib/db";
 import { AppError, createSession, currentUser, destroySession, rateLimit, requireUser, type User } from "@/lib/auth";
 import { hashPassword, safeEqual, verifyPassword } from "@/lib/crypto";
 import { audit } from "@/lib/audit";
-import type { Permission, Role } from "@/lib/permissions";
+import { ROLES, SIGNUP_ROLES, workspaceOf, type Permission, type Role } from "@/lib/permissions";
 import { normalizeWebsite } from "@/lib/net";
 import { COUNTRIES } from "@/lib/countries";
 import { readCatalogue, readTable, wantedRows, type WantedRow } from "@/lib/files";
@@ -26,6 +26,9 @@ export type Result<T = unknown> = { ok: true; data?: T } | { ok: false; error: s
 const text = (max = 200) => z.string().trim().max(max);
 const opt = (max = 200) => text(max).optional().transform((v) => v || null);
 const id = z.uuid();
+/** Outside users share the company's AI and search allowance, so their scans are limited per day. */
+const USER_SCANS_PER_DAY = 10;
+const dailyScans = async (u: User) => { if (u.role === "user") await rateLimit(`scans-day:${u.id}`, USER_SCANS_PER_DAY, 86400, `You can run ${USER_SCANS_PER_DAY} scans a day. Try again tomorrow.`); };
 async function guard<T>(p: Permission, fn: (u: User) => Promise<T>): Promise<Result<T>> {
   try { const data = await fn(await requireUser(p)); revalidatePath("/", "layout"); return { ok: true, data }; } catch (e) { return fail(e); }
 }
@@ -67,12 +70,25 @@ export async function login(form: { email: string; password: string }): Promise<
   try {
     const email = String(form.email).trim().toLowerCase().slice(0, 200);
     await rateLimit(`login:${await ip()}`, 30, 900); await rateLimit(`login:${email}`, 10, 900);
-    const u = await one("select id,password_hash,active from users where lower(email)=$1", [email]);
+    const u = await one("select id,password_hash,active,approval from users where lower(email)=$1", [email]);
     const valid = await verifyPassword(String(form.password).slice(0, 200), u?.password_hash?.startsWith("scrypt") ? u.password_hash : `scrypt$32768$${"A".repeat(24)}$${"A".repeat(88)}`);
+    if (u && valid && u.approval === "PENDING") throw new AppError("Your request is still waiting for an admin to approve it.");
     if (!u || !valid || !u.active) throw new AppError("The email or password is wrong.");
     await query("delete from rate_limits where key=$1", [`login:${email}`]);
     await query("update users set last_login_at=now() where id=$1", [u.id]);
     await createSession(u.id); return { ok: true };
+  } catch (e) { return fail(e); }
+}
+/** Anyone can ask for an account. Nothing opens until an admin approves it and chooses the access level. */
+export async function signUp(form: { name: string; email: string; phone: string; password: string }): Promise<Result> {
+  try {
+    await rateLimit(`signup:${await ip()}`, 5, 3600);
+    const f = z.object({ name: text(120).min(1, "Enter your name"), email: z.email("Enter a valid email address").max(200), phone: text(30).regex(/^\+?[\d\s().-]+$/, "Enter a valid phone number").refine((v) => { const n = v.replace(/\D/g, "").length; return n >= 7 && n <= 15; }, "Enter a valid phone number"), password }).parse(form);
+    if ((await one<{ n: number }>("select count(*)::int n from users where approval='PENDING'"))!.n >= 500) throw new AppError("Sign-ups are paused at the moment. Try again later.");
+    // The answer is the same when the email is already known, so nobody can use this form to find out who has an account.
+    const hash = await hashPassword(f.password);
+    await query("insert into users(name,email,phone,password_hash,role,active,approval) values($1,$2,$3,$4,'user',false,'PENDING') on conflict do nothing", [f.name, f.email.toLowerCase(), f.phone, hash]);
+    return { ok: true };
   } catch (e) { return fail(e); }
 }
 export async function logout() { await destroySession(); revalidatePath("/", "layout"); }
@@ -109,24 +125,25 @@ export async function startScreening(form: FormData): Promise<Result<{ job: stri
   return guard("research", async (u) => {
     await rateLimit(`scan:${u.id}`, 60, 3600);
     const g = (k: string) => String(form.get(k) ?? "");
-    let sid = g("supplier_id"), label: string;
+    let sid = g("supplier_id"), label: string; const ws = workspaceOf(u);
     const manualBrands = splitBrands(g("brands").slice(0, 60000)), up = form.get("catalogue");
     const cat = up instanceof File && up.size ? await wrap(readCatalogue(up)) : null;
     if (sid) {
-      label = must(await one("select name from suppliers where id=$1", [id.parse(sid)]), "The supplier").name;
+      label = must(await one("select name from suppliers where id=$1 and workspace is not distinct from $2::uuid", [id.parse(sid), ws]), "The supplier").name;
     } else {
       const f = supplierSchema.parse(Object.fromEntries(["name", "website", "country", "supplier_type", "contact_email", "contact_person", "notes"].map((k) => [k, g(k)])));
       let site: ReturnType<typeof normalizeWebsite> = null;
       try { site = normalizeWebsite(f.website); } catch { throw new AppError("The website address is not valid. Use a public address such as example.com."); }
       if (!site && !manualBrands.length && !cat) throw new AppError("Give a website, a brand list or a catalogue so there is something to research.");
-      const old = site ? await one("select s.id,s.name,(select created_at from supplier_screenings where supplier_id=s.id and is_current) d from suppliers s where domain=$1", [site.domain]) : await one("select s.id,s.name,(select created_at from supplier_screenings where supplier_id=s.id and is_current) d from suppliers s where lower(name)=lower($1)", [f.name]);
+      const old = site ? await one("select s.id,s.name,(select created_at from supplier_screenings where supplier_id=s.id and is_current) d from suppliers s where domain=$1 and workspace is not distinct from $2::uuid", [site.domain, ws]) : await one("select s.id,s.name,(select created_at from supplier_screenings where supplier_id=s.id and is_current) d from suppliers s where lower(name)=lower($1) and workspace is not distinct from $2::uuid", [f.name, ws]);
       if (old && g("force") !== old.id) throw new Duplicate(`${old.name} is already in the database${old.d ? ` and was screened on ${new Date(old.d).toLocaleDateString("en-US", { dateStyle: "medium" })}` : ""}.`, { id: old.id, date: old.d ? new Date(old.d).toISOString() : null });
       if (old) { sid = old.id; label = old.name; }
       else {
-        sid = (await one<{ id: string }>("insert into suppliers(name,website,domain,country,supplier_type,contact_email,contact_person,notes,created_by,updated_by) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$9) returning id", [f.name, site?.url, site?.domain, f.country, f.supplier_type, f.contact_email, f.contact_person, f.notes, u.id]))!.id;
+        sid = (await one<{ id: string }>("insert into suppliers(name,website,domain,country,supplier_type,contact_email,contact_person,notes,created_by,updated_by,workspace) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10) returning id", [f.name, site?.url, site?.domain, f.country, f.supplier_type, f.contact_email, f.contact_person, f.notes, u.id, ws]))!.id;
         label = f.name; await audit({ query }, u, "supplier.created", "supplier", sid, f.name);
       }
     }
+    await dailyScans(u);
     if (!manualBrands.length && !cat) {
       // Keep brands that people supplied for an earlier scan.
       const kept = await query<{ name: string }>("select name from supplier_brands where supplier_id=$1 and origin in ('manual','catalogue')", [sid]); manualBrands.push(...kept.map((k) => k.name));
@@ -138,18 +155,20 @@ export async function startScreening(form: FormData): Promise<Result<{ job: stri
 }
 export const startValidation = async (supplierId: string, brands: string) => guard("research", async (u) => {
   await rateLimit(`scan:${u.id}`, 60, 3600);
-  const s = must(await one("select id,name from suppliers where id=$1", [id.parse(supplierId)]), "The supplier");
+  const s = must(await one("select id,name from suppliers where id=$1 and workspace is not distinct from $2::uuid", [id.parse(supplierId), workspaceOf(u)]), "The supplier");
   if (await one("select 1 from research_jobs where supplier_id=$1 and kind='screening' and status in ('QUEUED','RUNNING')", [s.id])) throw new AppError("Wait for the current screening to finish. Validation reuses its evidence.");
+  await dailyScans(u);
   const job = await enqueue("validation", s.id, validationTasks(), { requested: splitBrands(brands).slice(0, 20) }, u.id);
   await audit({ query }, u, "validation.started", "supplier", s.id, s.name);
   return { job };
 });
 export const cancelJob = async (jobId: string) => guard("research", async (u) => {
-  const j = must(await one("update research_jobs set status='CANCELLED',finished_at=now(),lease_until=null where id=$1 and status in ('QUEUED','RUNNING') returning supplier_id,kind", [id.parse(jobId)]), "A running job");
+  const j = must(await one("update research_jobs set status='CANCELLED',finished_at=now(),lease_until=null where id=$1 and status in ('QUEUED','RUNNING') and supplier_id in (select id from suppliers where workspace is not distinct from $2::uuid) returning supplier_id,kind", [id.parse(jobId), workspaceOf(u)]), "A running job");
   await audit({ query }, u, `${j.kind}.cancelled`, "supplier", j.supplier_id, null);
 });
 export const resumeJob = async (jobId: string) => guard("research", async (u) => {
-  const j = must(await one("select * from research_jobs where id=$1 and status in ('FAILED','CANCELLED')", [id.parse(jobId)]), "A stopped job");
+  const j = must(await one("select * from research_jobs where id=$1 and status in ('FAILED','CANCELLED') and supplier_id in (select id from suppliers where workspace is not distinct from $2::uuid)", [id.parse(jobId), workspaceOf(u)]), "A stopped job");
+  await rateLimit(`scan:${u.id}`, 60, 3600); await dailyScans(u);
   const tasks = (j.tasks as Task[]).map((t) => (t.status === "failed" || t.status === "running" ? { ...t, status: "pending", attempts: 0, waits: 0, error: undefined } : t));
   try { await query("update research_jobs set status='QUEUED',tasks=$2::jsonb,error=null,finished_at=null,run_after=now(),lease_until=null where id=$1", [j.id, J(tasks)]); } catch { throw new AppError("Another scan of this supplier is already running."); }
   await audit({ query }, u, `${j.kind}.resumed`, "supplier", j.supplier_id, null); kick(true);
@@ -160,37 +179,37 @@ export const updateSupplier = async (sid: string, form: Record<string, string>) 
   const f = supplierSchema.parse(form); let site: ReturnType<typeof normalizeWebsite>;
   try { site = normalizeWebsite(f.website); } catch { throw new AppError("The website address is not valid."); }
   await tx(async (q) => {
-    const [old] = await q.query("select name,website,country,supplier_type,contact_email,contact_person,notes from suppliers where id=$1 for update", [id.parse(sid)]); must(old, "The supplier");
+    const [old] = await q.query("select name,website,country,supplier_type,contact_email,contact_person,notes from suppliers where id=$1 and workspace is not distinct from $2::uuid for update", [id.parse(sid), workspaceOf(u)]); must(old, "The supplier");
     await q.query("update suppliers set name=$2,website=$3,domain=$4,country=$5,supplier_type=$6,contact_email=$7,contact_person=$8,notes=$9,updated_by=$10,updated_at=now() where id=$1", [sid, f.name, site?.url, site?.domain, f.country, f.supplier_type, f.contact_email, f.contact_person, f.notes, u.id]);
     await audit(q, u, "supplier.updated", "supplier", sid, f.name, old, { ...f, website: site?.url ?? null });
   });
 });
 export const deleteSupplier = async (sid: string) => guard("deleteRecords", async (u) => tx(async (q) => {
-  const [s] = await q.query("delete from suppliers where id=$1 returning name,website,country", [id.parse(sid)]); await audit(q, u, "supplier.deleted", "supplier", sid, must(s, "The supplier").name, s);
+  const [s] = await q.query("delete from suppliers where id=$1 and workspace is not distinct from $2::uuid returning name,website,country", [id.parse(sid), workspaceOf(u)]); await audit(q, u, "supplier.deleted", "supplier", sid, must(s, "The supplier").name, s);
 }));
 export const decideSupplier = async (sid: string, decision: "APPROVED" | "REJECTED" | "PENDING", reason: string) => guard("decide", async (u) => {
   z.enum(["APPROVED", "REJECTED", "PENDING"]).parse(decision); const why = text(2000).min(3, "Give a short reason").parse(reason);
   await tx(async (q) => {
-    const [old] = await q.query("select name,decision,decision_reason from suppliers where id=$1 for update", [id.parse(sid)]); must(old, "The supplier");
+    const [old] = await q.query("select name,decision,decision_reason from suppliers where id=$1 and workspace is not distinct from $2::uuid for update", [id.parse(sid), workspaceOf(u)]); must(old, "The supplier");
     await q.query("update suppliers set decision=$2,decision_reason=$3,decided_by=$4,decided_at=now(),needs_review=$5,updated_by=$4,updated_at=now() where id=$1", [sid, decision, why, u.id, decision === "PENDING"]);
     await audit(q, u, "supplier.decision", "supplier", sid, old.name, { decision: old.decision, reason: old.decision_reason }, { decision, reason: why });
   });
 });
 export const assignSupplier = async (sid: string, userId: string) => guard("assign", async (u) => {
-  const to = userId ? must(await one("select id,name from users where id=$1 and active and role<>'viewer'", [id.parse(userId)]), "That colleague") : null;
-  const s = must(await one("update suppliers set assigned_to=$2,updated_by=$3,updated_at=now() where id=$1 returning name", [id.parse(sid), to?.id, u.id]), "The supplier");
+  const to = userId ? must(await one("select id,name from users where id=$1 and active and role not in ('viewer','user')", [id.parse(userId)]), "That colleague") : null;
+  const s = must(await one("update suppliers set assigned_to=$2,updated_by=$3,updated_at=now() where id=$1 and workspace is not distinct from $4::uuid returning name", [id.parse(sid), to?.id, u.id, workspaceOf(u)]), "The supplier");
   await audit({ query }, u, "supplier.assigned", "supplier", sid, s.name, null, { assigned_to: to?.name ?? "Nobody" });
 });
 export const addNote = async (sid: string, kind: string, body: string, mentions: string[]) => guard("note", async (u) => {
   z.enum(["comment", "review", "research"]).parse(kind); const b = text(5000).min(1, "Write something first").parse(body);
-  const m = mentions.length ? (await query("select id from users where active and id=any($1::uuid[])", [z.array(id).max(30).parse(mentions)])).map((x) => x.id) : [];
-  must(await one("insert into supplier_notes(supplier_id,user_id,kind,body,mentions) select id,$2,$3,$4,$5::uuid[] from suppliers where id=$1 returning id", [id.parse(sid), u.id, kind, b, m]), "The supplier");
+  const ws = workspaceOf(u), m = mentions.length && !ws ? (await query("select id from users where active and role<>'user' and id=any($1::uuid[])", [z.array(id).max(30).parse(mentions)])).map((x) => x.id) : [];
+  must(await one("insert into supplier_notes(supplier_id,user_id,kind,body,mentions) select id,$2,$3,$4,$5::uuid[] from suppliers where id=$1 and workspace is not distinct from $6::uuid returning id", [id.parse(sid), u.id, kind, b, m, ws]), "The supplier");
 });
 export const seenMentions = async () => guard("view", async (u) => { await query("update users set mentions_seen_at=now() where id=$1", [u.id]); });
 export const overrideScreening = async (screeningId: string, verdict: string, reason: string) => guard("override", async (u) => {
   z.enum(["GO", "CONDITIONAL", "NO-GO"]).parse(verdict); const why = text(2000).min(3, "Give a short reason").parse(reason);
   await tx(async (q) => {
-    const [o] = await q.query("select sc.verdict,sc.supplier_id,s.name from supplier_screenings sc join suppliers s on s.id=sc.supplier_id where sc.id=$1 for update of sc", [id.parse(screeningId)]); must(o, "The report");
+    const [o] = await q.query("select sc.verdict,sc.supplier_id,s.name from supplier_screenings sc join suppliers s on s.id=sc.supplier_id where sc.id=$1 and s.workspace is not distinct from $2::uuid for update of sc", [id.parse(screeningId), workspaceOf(u)]); must(o, "The report");
     await q.query("update supplier_screenings set verdict=$2,override_reason=$3 where id=$1", [screeningId, verdict, why]);
     await audit(q, u, "screening.verdict_overridden", "supplier", o.supplier_id, o.name, { verdict: o.verdict }, { verdict, reason: why });
   });
@@ -199,7 +218,7 @@ export const overrideBrand = async (evaluationId: string, scores: Record<string,
   const sc = z.object({ portfolio: z.number().min(0).max(30), geographic: z.number().min(0).max(20), technical: z.number().min(0).max(20), amazon: z.number().min(0).max(20), risk: z.number().min(0).max(10) }).parse(scores);
   z.enum(["GO", "CONDITIONAL", "NO-GO"]).parse(verdict); const why = text(2000).min(3, "Give a short reason").parse(reason), total = Math.round(Object.values(sc).reduce((a, b) => a + b, 0) * 10) / 10;
   await tx(async (q) => {
-    const [o] = await q.query("select e.*,b.name,b.supplier_id from brand_evaluations e join supplier_brands b on b.id=e.supplier_brand_id where e.id=$1 for update of e", [id.parse(evaluationId)]); must(o, "The evaluation");
+    const [o] = await q.query("select e.*,b.name,b.supplier_id from brand_evaluations e join supplier_brands b on b.id=e.supplier_brand_id join suppliers s on s.id=b.supplier_id where e.id=$1 and s.workspace is not distinct from $2::uuid for update of e", [id.parse(evaluationId), workspaceOf(u)]); must(o, "The evaluation");
     await q.query("update brand_evaluations set portfolio=$2,geographic=$3,technical=$4,amazon=$5,risk=$6,score=$7,verdict=$8,overridden=true,details=details||$9::jsonb,updated_at=now() where id=$1", [evaluationId, sc.portfolio, sc.geographic, sc.technical, sc.amazon, sc.risk, total, verdict, J({ override: { by: u.name, reason: why, at: new Date().toISOString() } })]);
     await audit(q, u, "brand.score_overridden", "supplier", o.supplier_id, o.name, { score: o.score, verdict: o.verdict, portfolio: o.portfolio, geographic: o.geographic, technical: o.technical, amazon: o.amazon, risk: o.risk }, { score: total, verdict, ...sc, reason: why });
   });
@@ -208,7 +227,7 @@ export const overrideCheck = async (checkId: string, status: string, reason: str
   const st = z.enum(CHECK_STATUSES as [any, ...any[]]).parse(status), why = text(2000).min(3, "Give a short reason").parse(reason);
   const link = url.trim() ? z.url({ protocol: /^https?$/ }).max(1000).parse(url.trim()) : null;
   return tx(async (q) => {
-    const [o] = await q.query("select c.*,v.supplier_id,s.name from validation_checks c join supplier_validations v on v.id=c.validation_id join suppliers s on s.id=v.supplier_id where c.id=$1 for update of v", [id.parse(checkId)]); must(o, "The check");
+    const [o] = await q.query("select c.*,v.supplier_id,s.name from validation_checks c join supplier_validations v on v.id=c.validation_id join suppliers s on s.id=v.supplier_id where c.id=$1 and s.workspace is not distinct from $2::uuid for update of v", [id.parse(checkId), workspaceOf(u)]); must(o, "The check");
     await q.query("update validation_checks set status=$2,override_reason=$3,overridden_by=$4,evidence=evidence||$5::jsonb,updated_at=now() where id=$1", [checkId, st, why, u.id, J(link ? [{ quote: `Added by ${u.name}: ${why}`, url: link, independent: true, manual: true }] : [])]);
     const v = validationVerdict(await q.query<any>("select number,status from validation_checks where validation_id=$1", [o.validation_id]));
     await q.query("update supplier_validations set verdict=$2,summary=$3::jsonb,updated_at=now() where id=$1", [o.validation_id, v.verdict, J({ reason: v.reason, counts: v.counts })]);
@@ -223,8 +242,8 @@ const wanted = (r: WantedRow) => ({ name: r.name.trim().slice(0, 160), k: normal
 async function insertWanted(rows: WantedRow[], u: User, label: string) {
   const list = [...new Map(rows.filter((r) => r.name?.trim()).slice(0, 20000).map(wanted).map((w) => [w.k, w])).values()];
   if (!list.length) throw new AppError("No brand names were found.");
-  const added = await query<{ id: string }>(`insert into wanted_brands(name,normalized,aliases,category,subcategory,website,priority,marketplace,notes,status,created_by,updated_by)
-    select name,k,array(select jsonb_array_elements_text(aliases)),category,subcategory,website,priority,marketplace,notes,status,$2,$2 from jsonb_to_recordset($1::jsonb) as x(name text,k text,aliases jsonb,category text,subcategory text,website text,priority text,marketplace text,notes text,status text) on conflict(normalized) do nothing returning id`, [J(list), u.id]);
+  const added = await query<{ id: string }>(`insert into wanted_brands(name,normalized,aliases,category,subcategory,website,priority,marketplace,notes,status,created_by,updated_by,workspace)
+    select name,k,array(select jsonb_array_elements_text(aliases)),category,subcategory,website,priority,marketplace,notes,status,$2,$2,$3::uuid from jsonb_to_recordset($1::jsonb) as x(name text,k text,aliases jsonb,category text,subcategory text,website text,priority text,marketplace text,notes text,status text) on conflict do nothing returning id`, [J(list), u.id, workspaceOf(u)]);
   const matches = await matchWanted(added.map((a) => a.id));
   await audit({ query }, u, "wishlist.added", "wishlist", null, label, null, { added: added.length, skipped: list.length - added.length, matches });
   return { added: added.length, skipped: list.length - added.length, matches };
@@ -234,38 +253,38 @@ export const pasteWanted = async (list: string, category: string, priority: stri
 export const importWanted = async (form: FormData) => guard("editBrands", async (u) => { const f = form.get("file"); if (!(f instanceof File) || !f.size) throw new AppError("Choose a file."); return insertWanted(wantedRows(await wrap(readTable(f))), u, f.name.slice(0, 200)); });
 export const updateWanted = async (wid: string, form: WantedRow) => guard("editBrands", async (u) => {
   const w = wanted(form); if (!w.name) throw new AppError("Enter a brand name.");
-  const old = must(await one("select * from wanted_brands where id=$1", [id.parse(wid)]), "The brand");
+  const old = must(await one("select * from wanted_brands where id=$1 and workspace is not distinct from $2::uuid", [id.parse(wid), workspaceOf(u)]), "The brand");
   await query("update wanted_brands set name=$2,normalized=$3,aliases=$4::text[],category=$5,subcategory=$6,website=$7,priority=$8,marketplace=$9,notes=$10,status=$11,updated_by=$12,updated_at=now() where id=$1", [wid, w.name, w.k, w.aliases, w.category, w.subcategory, w.website, w.priority, w.marketplace, w.notes, w.status, u.id]);
   if (old.normalized !== w.k || old.aliases.join() !== w.aliases.join()) await matchWanted([wid]);
   await audit({ query }, u, "wishlist.updated", "wishlist", wid, w.name, { name: old.name, category: old.category, priority: old.priority, status: old.status }, { name: w.name, category: w.category, priority: w.priority, status: w.status });
 });
-export const deleteWanted = async (ids: string[]) => guard("editBrands", async (u) => { const d = await query("delete from wanted_brands where id=any($1::uuid[]) returning name", [z.array(id).max(5000).parse(ids)]); await audit({ query }, u, "wishlist.deleted", "wishlist", null, d.length === 1 ? d[0].name : `${d.length} brands`, { names: d.map((x) => x.name).slice(0, 200) }); });
+export const deleteWanted = async (ids: string[]) => guard("editBrands", async (u) => { const d = await query("delete from wanted_brands where id=any($1::uuid[]) and workspace is not distinct from $2::uuid returning name", [z.array(id).max(5000).parse(ids), workspaceOf(u)]); await audit({ query }, u, "wishlist.deleted", "wishlist", null, d.length === 1 ? d[0].name : `${d.length} brands`, { names: d.map((x) => x.name).slice(0, 200) }); });
 export const reviewMatch = async (mid: string, status: string) => guard("editBrands", async (u) => {
   z.enum(["CONFIRMED", "REJECTED", "NEEDS_REVIEW"]).parse(status);
   await tx(async (q) => {
-    const [m] = await q.query("select m.status,w.name,b.name found,b.supplier_id from brand_matches m join wanted_brands w on w.id=m.wanted_brand_id join supplier_brands b on b.id=m.supplier_brand_id where m.id=$1 for update of m", [id.parse(mid)]); must(m, "The match");
+    const [m] = await q.query("select m.status,w.name,b.name found,b.supplier_id from brand_matches m join wanted_brands w on w.id=m.wanted_brand_id join supplier_brands b on b.id=m.supplier_brand_id where m.id=$1 and w.workspace is not distinct from $2::uuid for update of m", [id.parse(mid), workspaceOf(u)]); must(m, "The match");
     await q.query("update brand_matches set status=$2,reviewed_by=$3 where id=$1", [mid, status, u.id]);
     await audit(q, u, "match.reviewed", "supplier", m.supplier_id, `${m.name} / ${m.found}`, { status: m.status }, { status });
   });
 });
 export const addSupplierBrands = async (sid: string, list: string) => guard("research", async (u) => {
   const b = splitBrands(list); if (!b.length) throw new AppError("No brand names were found.");
-  const s = must(await one("select name from suppliers where id=$1", [id.parse(sid)]), "The supplier"); await saveBrands(sid, b.map((name) => ({ name, origin: "manual", url: null })));
+  const s = must(await one("select name from suppliers where id=$1 and workspace is not distinct from $2::uuid", [id.parse(sid), workspaceOf(u)]), "The supplier"); await saveBrands(sid, b.map((name) => ({ name, origin: "manual", url: null })));
   await audit({ query }, u, "supplier.brands_added", "supplier", sid, s.name, null, { brands: b.slice(0, 100) });
 });
 
 /* Team */
 const temp = () => crypto.randomBytes(12).toString("base64url");
 export const createUser = async (form: { name: string; email: string; role: Role }) => guard("manageUsers", async (u) => {
-  const f = z.object({ name: text(120).min(1), email: z.email(), role: z.enum(["admin", "manager", "researcher", "viewer"]) }).parse(form), pw = temp(), hash = await hashPassword(pw);
+  const f = z.object({ name: text(120).min(1), email: z.email(), role: z.enum(ROLES as [Role, ...Role[]]) }).parse(form), pw = temp(), hash = await hashPassword(pw);
   await tx(async (q) => { const [n] = await q.query("insert into users(name,email,role,password_hash,must_change_password) values($1,$2,$3,$4,true) returning id", [f.name, f.email, f.role, hash]); await audit(q, u, "user.created", "user", n.id, f.name, null, { role: f.role }); });
   return { password: pw };
 });
 export const updateUser = async (uid: string, role: Role, active: boolean) => guard("manageUsers", async (u) => {
-  z.enum(["admin", "manager", "researcher", "viewer"]).parse(role); z.boolean().parse(active);
+  z.enum(ROLES as [Role, ...Role[]]).parse(role); z.boolean().parse(active);
   await tx(async (q) => {
     await q.query("select pg_advisory_xact_lock(727276)");
-    const [o] = await q.query("select name,role,active,password_hash from users where id=$1", [id.parse(uid)]); must(o, "The user");
+    const [o] = await q.query("select name,role,active,password_hash from users where id=$1 and approval='APPROVED'", [id.parse(uid)]); must(o, "The user");
     if (active && o.password_hash === "disabled") throw new AppError("This account came from a backup and has no password. Reset its password to activate it.");
     if (o.role === "admin" && o.active && (role !== "admin" || !active) && (await q.query("select 1 from users where role='admin' and active and id<>$1", [uid])).length === 0) throw new AppError("Keep at least one active admin.");
     await q.query("update users set role=$2,active=$3,updated_at=now() where id=$1", [uid, role, active]);
@@ -275,8 +294,17 @@ export const updateUser = async (uid: string, role: Role, active: boolean) => gu
 });
 export const resetPassword = async (uid: string) => guard("manageUsers", async (u) => {
   const pw = temp(), hash = await hashPassword(pw);
-  await tx(async (q) => { const [o] = await q.query("update users set password_hash=$2,must_change_password=true,active=true,updated_at=now() where id=$1 returning name", [id.parse(uid), hash]); must(o, "The user"); await q.query("delete from sessions where user_id=$1", [uid]); await audit(q, u, "user.password_reset", "user", uid, o.name); });
+  await tx(async (q) => { const [o] = await q.query("update users set password_hash=$2,must_change_password=true,active=true,updated_at=now() where id=$1 and approval='APPROVED' returning name", [id.parse(uid), hash]); must(o, "The user"); await q.query("delete from sessions where user_id=$1", [uid]); await audit(q, u, "user.password_reset", "user", uid, o.name); });
   return { password: pw };
+});
+
+/** Approves a sign-up with an access level, or declines it when no level is given. Declining removes the request, so the person may ask again. */
+export const reviewSignUp = async (uid: string, role: Role | null) => guard("manageUsers", async (u) => {
+  const r = role === null ? null : z.enum(SIGNUP_ROLES as [Role, ...Role[]]).parse(role);
+  await tx(async (q) => {
+    const [o] = await q.query(r ? "update users set role=$2,active=true,approval='APPROVED',updated_at=now() where id=$1 and approval='PENDING' returning name,email" : "delete from users where id=$1 and approval='PENDING' returning name,email", r ? [id.parse(uid), r] : [id.parse(uid)]); must(o, "The request");
+    await audit(q, u, r ? "user.signup_approved" : "user.signup_declined", "user", uid, o.name, null, r ? { role: r } : { email: o.email });
+  });
 });
 
 /* Settings */

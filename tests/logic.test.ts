@@ -122,7 +122,7 @@ describe("web safety and evidence", () => {
 });
 describe("access", () => {
   it("matches the role definitions", () => {
-    expect(ROLES.filter((r) => can(r, "research"))).toEqual(["admin", "manager", "researcher"]); expect(ROLES.filter((r) => can(r, "override"))).toEqual(["admin", "manager"]);
+    expect(ROLES.filter((r) => can(r, "research"))).toEqual(["admin", "manager", "researcher", "user"]); expect(ROLES.filter((r) => can(r, "override"))).toEqual(["admin", "manager", "user"]);
     expect(ROLES.filter((r) => can(r, "backup"))).toEqual(["admin"]); expect(ROLES.every((r) => can(r, "export"))).toBe(true); expect(can("viewer", "note")).toBe(false);
   });
   it("hashes passwords and encrypts secrets", async () => {

@@ -4,7 +4,7 @@ create table if not exists users (
   email text not null,
   name text not null check (length(name) between 1 and 120),
   password_hash text not null,
-  role text not null check (role in ('admin','manager','researcher','viewer')),
+  role text not null check (role in ('admin','manager','researcher','viewer','user')),
   active boolean not null default true,
   must_change_password boolean not null default false,
   mentions_seen_at timestamptz not null default now(),
@@ -49,7 +49,6 @@ create table if not exists suppliers (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
-create unique index if not exists suppliers_domain_key on suppliers(domain) where domain is not null;
 create index if not exists suppliers_country_idx on suppliers(country);
 create index if not exists suppliers_assigned_idx on suppliers(assigned_to);
 create index if not exists suppliers_created_idx on suppliers(created_at desc);
@@ -132,7 +131,7 @@ create index if not exists brand_eval_brand_idx on brand_evaluations(supplier_br
 create table if not exists wanted_brands (
   id uuid primary key default gen_random_uuid(),
   name text not null check (length(name) between 1 and 160),
-  normalized text not null unique,
+  normalized text not null,
   aliases text[] not null default '{}',
   category text,
   subcategory text,
@@ -272,6 +271,24 @@ create table if not exists assistant_messages (
   created_at timestamptz not null default now()
 );
 create index if not exists assistant_user_idx on assistant_messages(user_id, created_at);
+
+-- Workspaces. Empty means the company team. Outside users each have a private one, named by their own id.
+alter table users add column if not exists phone text;
+alter table users add column if not exists approval text not null default 'APPROVED' check (approval in ('PENDING','APPROVED'));
+do $$ begin
+  if not exists (select 1 from pg_constraint where conrelid='users'::regclass and conname='users_role_check' and pg_get_constraintdef(oid) like '%''user''%') then
+    alter table users drop constraint if exists users_role_check;
+    alter table users add constraint users_role_check check (role in ('admin','manager','researcher','viewer','user'));
+  end if;
+end $$;
+alter table suppliers add column if not exists workspace uuid references users(id) on delete cascade;
+alter table wanted_brands add column if not exists workspace uuid references users(id) on delete cascade;
+alter table audit_logs add column if not exists workspace uuid references users(id) on delete cascade;
+-- The same company or brand may exist once in every workspace.
+create unique index if not exists suppliers_workspace_domain_key on suppliers(coalesce(workspace,'00000000-0000-0000-0000-000000000000'::uuid), domain) where domain is not null;
+create unique index if not exists wanted_workspace_normalized_key on wanted_brands(coalesce(workspace,'00000000-0000-0000-0000-000000000000'::uuid), normalized);
+drop index if exists suppliers_domain_key;
+alter table wanted_brands drop constraint if exists wanted_brands_normalized_key;
 
 -- Row level security with no policies: Supabase's public API keys can read nothing.
 -- The application connects as the table owner and enforces roles on the server.

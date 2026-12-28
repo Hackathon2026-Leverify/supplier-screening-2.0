@@ -24,6 +24,10 @@ Add your Groq key and a search key (Tavily, Serper or Brave) under **Settings**.
 
 Tables are created on first start. To move data between databases, use **Settings > Backup and restore**. API keys and passwords are not in backups.
 
+### Accounts
+
+People can ask for an account at `/signup`. An admin approves or declines each request under **Team & Permissions** and chooses the access level. Manager, Researcher and Viewer share the company workspace. **User** is for people outside the team: they get a private workspace and never see company records. They use the same AI and search keys, limited to 10 scans a day each. Email addresses are not verified, so check who is asking before you approve.
+
 ### Background research
 
 On a normal server (`npm run build`, then `npm start`) a worker runs inside the app. On Netlify, starting a scan starts the background function `netlify/functions/research-driver.mjs`, which keeps it going with no page open for up to 15 minutes. `netlify/functions/research-worker.mjs` starts it again every five minutes in case work remains.

@@ -1,17 +1,17 @@
-import { query } from "./db";
+import { query, SCOPED, wsParam } from "./db";
 import { getProvider, RetryLater, Unavailable, type Msg } from "./ai";
 import { dashboard, evaluations, listMatches, listSuppliers, listWanted, supplierDetail } from "./queries";
 import { CHECKS } from "./checks";
-import { can, type Role } from "./permissions";
+import { can, workspaceOf, type Role, type Workspace } from "./permissions";
 import { flatten } from "./html";
 
 export type Rec = { type: "supplier" | "brand" | "validation" | "source"; label: string; href: string };
-type Tool = { description: string; params: Record<string, { type: string; description: string; enum?: string[] }>; run: (a: any) => Promise<{ data: unknown; records: Rec[]; text: string }> };
+type Tool = { description: string; params: Record<string, { type: string; description: string; enum?: string[] }>; run: (a: any, ws: Workspace) => Promise<{ data: unknown; records: Rec[]; text: string }> };
 const S = (id: string, name: string): Rec => ({ type: "supplier", label: name, href: `/suppliers/${id}` });
 const str = (d: string, e?: string[]) => ({ type: "string", description: d, ...(e ? { enum: e } : {}) });
 const n = (v: any) => (v == null ? "not scored" : v);
-async function find(name: string) {
-  const r = await listSuppliers({ q: name }, 5);
+async function find(name: string, ws: Workspace) {
+  const r = await listSuppliers(ws, { q: name }, 5);
   return r.rows.find((x) => x.name.toLowerCase() === String(name).toLowerCase()) ?? r.rows[0];
 }
 const COUNTRY = /\b(united states|usa|us|canada|china|germany|mexico|india|united kingdom|uk|italy|france|spain|japan|vietnam|turkey|taiwan|hong kong)\b/g;
@@ -35,8 +35,8 @@ export const TOOLS: Record<string, Tool> = {
   search_suppliers: {
     description: "List suppliers with scores, verdicts, brand counts and wishlist matches. Use for ranking and filtering.",
     params: { query: str("Name or domain contains"), country: str("Full country name"), verdict: str("Screening verdict", ["GO", "CONDITIONAL", "NO-GO"]), validation: str("Validation verdict, or none if never validated", ["none", "GO", "PROCEED WITH CAUTION", "NO-GO"]), brand_or_category: str("Carries a brand or category containing this text"), authorization_concerns: str("Set to yes for suppliers with open authorization checks", ["yes", "no"]), sort: str("Sort order", ["credibility", "score", "matches", "priority", "brands", "name"]) },
-    run: async (a) => {
-      const r = await listSuppliers({ q: a.query, country: a.country, verdict: a.verdict, validation: a.validation, brand: a.brand_or_category, concern: a.authorization_concerns === "yes" ? "authorization" : undefined, sort: a.sort }, 15);
+    run: async (a, ws) => {
+      const r = await listSuppliers(ws, { q: a.query, country: a.country, verdict: a.verdict, validation: a.validation, brand: a.brand_or_category, concern: a.authorization_concerns === "yes" ? "authorization" : undefined, sort: a.sort }, 15);
       const rows = r.rows.map((x) => ({ name: x.name, country: x.country, overall_score: x.overall_score, credibility: x.credibility_score, verdict: x.verdict, validation: x.validation_verdict ?? "not completed", brands: x.brand_count, wishlist_matches: x.match_count, high_priority_matches: x.high_matches, decision: x.decision }));
       return { data: { total: r.total, shown: rows.length, rows }, records: r.rows.slice(0, 10).map((x) => S(x.id, x.name)), text: rows.length ? `Found ${r.total} supplier(s).\n\n| Supplier | Country | Score | Credibility | Verdict | Matches |\n|---|---|---|---|---|---|\n${rows.map((x) => `| ${x.name} | ${x.country ?? "Unknown"} | ${n(x.overall_score)} | ${n(x.credibility)} | ${x.verdict ?? "Not screened"} | ${x.wishlist_matches} (${x.high_priority_matches} high) |`).join("\n")}` : "No suppliers in the database match that." };
     },
@@ -44,9 +44,9 @@ export const TOOLS: Record<string, Tool> = {
   supplier_report: {
     description: "Full stored research for one supplier: scores with reasons, top and lowest brands, risks, validation checks and source URLs.",
     params: { supplier: str("Supplier name") },
-    run: async (a) => {
-      const f = await find(a.supplier); if (!f) return missing(a.supplier);
-      const d = (await supplierDetail(f.id))!, sc = d.screening, ev = sc ? await evaluations(sc.id) : [];
+    run: async (a, ws) => {
+      const f = await find(a.supplier, ws); if (!f) return missing(a.supplier);
+      const d = (await supplierDetail(ws, f.id))!, sc = d.screening, ev = sc ? await evaluations(sc.id) : [];
       const pick = (e: any) => ({ brand: e.name, score: e.score, verdict: e.verdict });
       return { data: { name: d.supplier.name, country: d.supplier.country, type: d.supplier.supplier_type, decision: d.supplier.decision, screening: sc && { date: sc.created_at, score: sc.overall_score, credibility: sc.credibility_score, verdict: sc.verdict, ...sc.report, nextSteps: (sc.report.nextSteps ?? []).filter((x: string) => !(d.validation && /supplier validation/i.test(x))), limitations: sc.limitations, credibility_parts: sc.credibility.map((p: any) => `${p.label} ${p.points}/${p.max}: ${p.reason}`) }, brand_count: ev.length, top_brands: ev.slice(0, 12).map(pick), lowest_brands: ev.slice(-5).map(pick), ...(sc && d.validation ? { next_steps_note: "Validation is already done." } : {}), validation: d.validation && { verdict: d.validation.verdict, reason: d.validation.summary.reason, checks: d.validation.checks.map((c: any) => ({ check: CHECKS[c.number - 1].name, status: c.status, explanation: c.explanation, urls: c.evidence.map((e: any) => e.url).slice(0, 3) })) }, sources: d.sources.slice(0, 10).map((s: any) => s.url) },
         records: [S(f.id, f.name), ...(d.validation ? [{ type: "validation" as const, label: `${f.name} validation`, href: `/validation/${f.id}` }] : []), ...d.sources.slice(0, 5).map((s: any) => ({ type: "source" as const, label: s.title || s.url, href: s.url }))],
@@ -63,8 +63,8 @@ export const TOOLS: Record<string, Tool> = {
   explain_brand_score: {
     description: "Explain the score of a brand at each supplier that carries it, part by part.",
     params: { brand: str("Brand name"), supplier: str("Optional supplier name") },
-    run: async (a) => {
-      const r = await query(`select s.id,s.name supplier,b.name,e.score,e.verdict,e.details from brand_evaluations e join supplier_screenings sc on sc.id=e.screening_id and sc.is_current join supplier_brands b on b.id=e.supplier_brand_id join suppliers s on s.id=b.supplier_id where b.name ilike $1 and ($2::text is null or s.name ilike $2) order by e.score limit 5`, [`%${a.brand ?? ""}%`, a.supplier ? `%${a.supplier}%` : null]);
+    run: async (a, ws) => {
+      const r = await query(`${SCOPED}select s.id,s.name supplier,b.name,e.score,e.verdict,e.details from brand_evaluations e join supplier_screenings sc on sc.id=e.screening_id and sc.is_current join supplier_brands b on b.id=e.supplier_brand_id join suppliers s on s.id=b.supplier_id where b.name ilike $2 and ($3::text is null or s.name ilike $3) order by e.score limit 5`, [wsParam(ws), `%${a.brand ?? ""}%`, a.supplier ? `%${a.supplier}%` : null]);
       return { data: r.map((x) => ({ brand: x.name, supplier: x.supplier, score: x.score, verdict: x.verdict, explanation: x.details.explanation, parts: Object.entries(x.details.dimensions).flatMap(([d, v]: any) => v.parts.map((p: any) => `${d}, ${p.label} ${p.points}/${p.max}: ${p.reason}`)) })), records: r.map((x) => S(x.id, x.supplier)),
         text: r.length ? r.map((x) => `**${x.name}** at ${x.supplier}: ${x.score}/100, ${x.verdict}\n\n${x.details.explanation}\n\n${Object.values(x.details.dimensions).flatMap((v: any) => v.parts).sort((p: any, q: any) => q.max - q.points - (p.max - p.points)).slice(0, 5).map((p: any) => `- ${p.label} ${p.points}/${p.max}: ${p.reason}`).join("\n")}`).join("\n\n") : `No scored brand matches “${a.brand}”.` };
     },
@@ -72,25 +72,25 @@ export const TOOLS: Record<string, Tool> = {
   search_wishlist: {
     description: "List wishlist brands. Set matched to no for brands with no confirmed supplier.",
     params: { query: str("Name contains"), category: str("Exact category"), priority: str("Priority", ["High", "Medium", "Low"]), matched: str("Has a confirmed supplier", ["yes", "no"]) },
-    run: async (a) => {
-      const r = await listWanted({ q: a.query, category: a.category, priority: a.priority, matched: a.matched }, 40);
+    run: async (a, ws) => {
+      const r = await listWanted(ws, { q: a.query, category: a.category, priority: a.priority, matched: a.matched }, 40);
       return { data: { total: r.total, rows: r.rows.map((w) => ({ name: w.name, category: w.category, priority: w.priority, confirmed_suppliers: w.confirmed, uncertain_matches: w.uncertain })) }, records: [{ type: "brand", label: "Open the wishlist", href: `/brands?matched=${a.matched ?? ""}` }], text: r.total ? `${r.total} brand(s)${a.matched === "no" ? " have no confirmed supplier" : ""}:\n\n${r.rows.map((w) => `- ${w.name} (${w.priority}${w.uncertain ? `, ${w.uncertain} uncertain match` : ""})`).join("\n")}` : "No wishlist brands match that." };
     },
   },
   brand_matches: {
     description: "List matches between wishlist brands and suppliers, with confidence. NEEDS_REVIEW matches are not confirmed.",
     params: { query: str("Brand or supplier contains"), priority: str("Priority", ["High", "Medium", "Low"]), status: str("Status", ["CONFIRMED", "NEEDS_REVIEW"]) },
-    run: async (a) => {
-      const r = await listMatches({ q: a.query, priority: a.priority, status: a.status }, 25);
+    run: async (a, ws) => {
+      const r = await listMatches(ws, { q: a.query, priority: a.priority, status: a.status }, 25);
       return { data: { total: r.total, rows: r.rows.map((m) => ({ brand: m.brand, found_as: m.found_name, supplier: m.supplier, type: m.match_type, confidence: m.confidence, status: m.status, brand_score: m.brand_score })) }, records: [...new Map(r.rows.map((m) => [m.supplier_id, S(m.supplier_id, m.supplier)])).values()].slice(0, 8), text: r.total ? `| Brand | Supplier | Confidence | Status |\n|---|---|---|---|\n${r.rows.map((m) => `| ${m.brand} | ${m.supplier} | ${m.confidence}% | ${m.status === "CONFIRMED" ? "Confirmed" : "Needs review"} |`).join("\n")}` : "No matches found." };
     },
   },
   risk_overview: {
     description: "The most common warnings, failures and negative findings across all suppliers.",
     params: {},
-    run: async () => {
-      const checks = await query(`select c.number,c.status,count(*)::int suppliers,(array_agg(s.name order by s.name))[1:5] names from validation_checks c join supplier_validations v on v.id=c.validation_id and v.is_current join suppliers s on s.id=v.supplier_id where c.status in ('WARNING','FAILED') group by 1,2 order by (c.status='FAILED') desc,3 desc limit 12`);
-      const neg = await query(`select s.id,s.name,sc.verdict,sc.credibility_score,sc.report->'negatives' negatives from supplier_screenings sc join suppliers s on s.id=sc.supplier_id where sc.is_current and jsonb_array_length(coalesce(sc.report->'negatives','[]'))>0 order by sc.credibility_score limit 10`);
+    run: async (_, ws) => {
+      const checks = await query(`${SCOPED}select c.number,c.status,count(*)::int suppliers,(array_agg(s.name order by s.name))[1:5] names from validation_checks c join supplier_validations v on v.id=c.validation_id and v.is_current join suppliers s on s.id=v.supplier_id where c.status in ('WARNING','FAILED') group by 1,2 order by (c.status='FAILED') desc,3 desc limit 12`, [wsParam(ws)]);
+      const neg = await query(`${SCOPED}select s.id,s.name,sc.verdict,sc.credibility_score,sc.report->'negatives' negatives from supplier_screenings sc join suppliers s on s.id=sc.supplier_id where sc.is_current and jsonb_array_length(coalesce(sc.report->'negatives','[]'))>0 order by sc.credibility_score limit 10`, [wsParam(ws)]);
       const c = checks.map((x) => ({ check: CHECKS[x.number - 1].name, status: x.status, suppliers: x.suppliers, examples: x.names }));
       return { data: { validation: c, screening: neg.map(({ id, ...x }) => x) }, records: neg.map((x) => S(x.id, x.name)), text: c.length || neg.length ? `${c.map((x) => `- ${x.check}: ${x.status.toLowerCase()} at ${x.suppliers} supplier(s), including ${x.examples.join(", ")}`).join("\n")}\n${neg.map((x) => `- ${x.name}: ${x.negatives[0]}`).join("\n")}` : "No warnings or negative findings are recorded yet." };
     },
@@ -98,7 +98,7 @@ export const TOOLS: Record<string, Tool> = {
   database_summary: {
     description: "Counts for the whole database: suppliers, verdicts, countries, wishlist, matches and validations.",
     params: {},
-    run: async () => { const d = await dashboard(); return { data: { totals: d.k, verdicts: d.verdicts, countries: d.countries.slice(0, 15), validation: d.validation }, records: [{ type: "supplier", label: "Open the dashboard", href: "/" }], text: `- ${d.k.screened} supplier(s) screened, ${d.k.approved} approved, ${d.k.rejected} rejected\n- ${d.k.awaiting} awaiting validation, ${d.k.review} needing review\n- ${d.k.wishlist} wishlist brands with ${d.k.matches} confirmed matches (${d.k.high} high priority)` }; },
+    run: async (_, ws) => { const d = await dashboard(ws); return { data: { totals: d.k, verdicts: d.verdicts, countries: d.countries.slice(0, 15), validation: d.validation }, records: [{ type: "supplier", label: "Open the dashboard", href: "/" }], text: `- ${d.k.screened} supplier(s) screened, ${d.k.approved} approved, ${d.k.rejected} rejected\n- ${d.k.awaiting} awaiting validation, ${d.k.review} needing review\n- ${d.k.wishlist} wishlist brands with ${d.k.matches} confirmed matches (${d.k.high} high priority)` }; },
   },
 };
 /** Chooses a stored query from keywords, so common questions work without an AI key. */
@@ -126,8 +126,8 @@ export function routes(q: string): [string, any][] {
   return (known.length ? known : all).slice(0, 3);
 }
 /** Stored queries for a question, using the supplier it names if there is one. */
-export async function plan(question: string): Promise<[string, any][]> {
-  const named = mentioned(question, await query<{ name: string }>("select name from suppliers order by created_at desc limit 5000"));
+export async function plan(question: string, ws: Workspace): Promise<[string, any][]> {
+  const named = mentioned(question, await query<{ name: string }>("select name from suppliers where workspace is not distinct from $1::uuid order by created_at desc limit 5000", [wsParam(ws)]));
   if (!named.length) return routes(question);
   const why = routes(question).find(([t]) => t === "explain_brand_score");
   // "Why did Bosch score low at Harbor?" is about the brand, not the supplier.
@@ -137,8 +137,9 @@ export async function plan(question: string): Promise<[string, any][]> {
 }
 export async function answer(user: { id: string; role: Role }, question: string): Promise<{ content: string; records: Rec[] }> {
   if (!can(user.role, "assistant")) throw new Error("Not allowed");
+  const ws = workspaceOf(user);
   const seen = new Map<string, Rec>(), keep = (r: Rec[]) => r.forEach((x) => seen.set(x.href, x));
-  const direct = async (note: string) => { seen.clear(); const texts: string[] = []; for (const [t, a] of await plan(question)) { const r = await TOOLS[t].run(a); keep(r.records); texts.push(r.text); } return { content: `${texts.join("\n\n")}\n\n_${note}_`, records: [...seen.values()] }; };
+  const direct = async (note: string) => { seen.clear(); const texts: string[] = []; for (const [t, a] of await plan(question, ws)) { const r = await TOOLS[t].run(a, ws); keep(r.records); texts.push(r.text); } return { content: `${texts.join("\n\n")}\n\n_${note}_`, records: [...seen.values()] }; };
   const ai = await getProvider();
   if (!ai) return direct("Answered directly from the database. Add an AI key in Settings for free-form questions.");
   const history = (await query<{ role: "user" | "assistant"; content: string }>("select role,content from assistant_messages where user_id=$1 order by created_at desc limit 6", [user.id])).reverse();
@@ -150,9 +151,9 @@ export async function answer(user: { id: string; role: Role }, question: string)
   const grounded = (text: string) => mentioned(text, [...seen.values()].filter((r) => r.href.startsWith("/suppliers/")).map((r) => ({ name: r.label }))).length > 0;
   try {
     // Fetch the obvious records up front, so that an answer never rests on the AI choosing the right lookup.
-    const first = (await plan(question)).slice(0, 2), id = (i: number) => `first_${i}`;
+    const first = (await plan(question, ws)).slice(0, 2), id = (i: number) => `first_${i}`;
     msgs.push({ role: "assistant", content: null, tool_calls: first.map(([name, a], i) => ({ id: id(i), type: "function" as const, function: { name, arguments: JSON.stringify(a) } })) });
-    for (const [i, [name, a]] of first.entries()) { const r = await TOOLS[name].run(a); keep(r.records); msgs.push({ role: "tool", tool_call_id: id(i), content: JSON.stringify(r.data).slice(0, 9000 / first.length) }); }
+    for (const [i, [name, a]] of first.entries()) { const r = await TOOLS[name].run(a, ws); keep(r.records); msgs.push({ role: "tool", tool_call_id: id(i), content: JSON.stringify(r.data).slice(0, 9000 / first.length) }); }
     for (let i = 0, garbled = 0; i < 4; i++) {
       const m = await ai.complete({ messages: msgs, tools, temperature: garbled ? 0.5 : 0.1, operation: "assistant", maxTokens: 1500, interactive: true, onBackup: () => { backup = true; } }).catch((e: Error) => {
         // Models sometimes write a reply the provider cannot parse. Asking again usually works.
@@ -167,7 +168,7 @@ export async function answer(user: { id: string; role: Role }, question: string)
         const t = Object.hasOwn(TOOLS, c.function.name) ? TOOLS[c.function.name] : null;
         if (t) try {
           const args = Object.fromEntries(Object.entries(JSON.parse(c.function.arguments || "{}")).filter(([k, v]) => k in t.params && typeof v === "string" && v)) as any;
-          const r = await t.run(args); used = true; keep(r.records); out = r.data;
+          const r = await t.run(args, ws); used = true; keep(r.records); out = r.data;
         } catch (e) { out = { error: (e as Error).message }; }
         msgs.push({ role: "tool", tool_call_id: c.id, content: JSON.stringify(out).slice(0, 9000) });
       }

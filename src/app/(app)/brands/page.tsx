@@ -4,13 +4,13 @@ import { Card, Empty, Ext, Filters, Hero, Pager, Pick, Score, Search, Status } f
 import { ExportMenu } from "@/components/export-menu";
 import { requirePage } from "@/lib/auth";
 import { cn, date } from "@/lib/cn";
-import { can } from "@/lib/permissions";
+import { can, workspaceOf } from "@/lib/permissions";
 import { distinct, listMatches, listWanted } from "@/lib/queries";
 export const metadata = { title: "Brand Intelligence" };
 const P = ["High", "Medium", "Low"];
 export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
-  const u = await requirePage(), f = await searchParams, edit = can(u.role, "editBrands"), tab = f.tab === "matches", [cats, countries] = await Promise.all([distinct("category"), distinct("country")]);
-  const w = tab ? null : await listWanted(f), m = tab ? await listMatches(f) : null, filtered = Object.keys(f).some((k) => !["tab", "page"].includes(k) && f[k]);
+  const u = await requirePage(), f = await searchParams, ws = workspaceOf(u), edit = can(u.role, "editBrands"), tab = f.tab === "matches", [cats, countries] = await Promise.all([distinct(ws, "category"), distinct(ws, "country")]);
+  const w = tab ? null : await listWanted(ws, f), m = tab ? await listMatches(ws, f) : null, filtered = Object.keys(f).some((k) => !["tab", "page"].includes(k) && f[k]);
   return <><Hero theme="space" title="Brand Intelligence" action={edit && <BrandAdd categories={cats} />}>The brands you want, and which screened suppliers carry them.</Hero>
     <div className="mb-4 flex gap-1" role="navigation" aria-label="Brand views">{[["/brands", "Wishlist", !tab], ["/brands?tab=matches", "Supplier matches", tab]].map(([h, l, on]) => <Link key={l as string} href={h as string} aria-current={on ? "page" : undefined} className={cn("rounded-lg px-4 py-2 text-sm font-medium", on ? "bg-accent/18" : "text-muted hover:text-text")}>{l}</Link>)}</div>
     {w && <Card pad={false} title="Wishlist" action={<ExportMenu type="wishlist" params={f} />}><Filters path="/brands"><Search value={f.q} label="Search brands" /><Pick name="category" label="Any category" value={f.category} options={cats} /><Pick name="priority" label="Any priority" value={f.priority} options={P} /><Pick name="status" label="Any status" value={f.status} options={["Active", "Sourced", "Paused"]} /><Pick name="matched" label="Matched or not" value={f.matched} options={[["yes", "Has a supplier"], ["no", "No supplier yet"]]} /></Filters>
