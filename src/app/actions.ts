@@ -18,7 +18,7 @@ import { saveBrands, screeningTasks } from "@/lib/screening";
 import { validationTasks } from "@/lib/validation";
 import { kick, type Task } from "@/lib/jobs";
 import { CHECKS, CHECK_STATUSES, validationVerdict } from "@/lib/checks";
-import { getSecret, getSettings, saveSettings, SECRETS, setSecret, type SecretName } from "@/lib/settings";
+import { getSecret, getSettings, GROQ_KEYS, saveSettings, SECRETS, setSecret, type SecretName } from "@/lib/settings";
 import { getLinks, QuotaUsed, RetryLater } from "@/lib/ai";
 import { webSearch } from "@/lib/search";
 
@@ -367,8 +367,8 @@ export const updateSettings = async (form: Record<string, unknown>) => guard("se
   if (s.conditionalThreshold >= s.goThreshold) throw new AppError("The CONDITIONAL minimum must be lower than the GO minimum.");
   const old = await getSettings(); await saveSettings(s, u.id); await audit({ query }, u, "settings.updated", "settings", null, "General settings", old, s);
 });
-export const saveSecret = async (name: SecretName, value: string) => guard("settings", async (u) => { if (!Object.hasOwn(SECRETS, name)) throw new AppError("Unknown setting."); const v = text(500).parse(value), other = name === "AI_API_KEY" ? "AI_API_KEY_2" : name === "AI_API_KEY_2" ? "AI_API_KEY" : null;
-  if (v && other && v === (await getSecret(other))) throw new AppError("This is the same key as the other Groq key. Use a key from a different Groq organization."); await setSecret(name, v || null, u.id); await audit({ query }, u, value.trim() ? "settings.key_saved" : "settings.key_removed", "settings", null, SECRETS[name]); });
+export const saveSecret = async (name: SecretName, value: string) => guard("settings", async (u) => { if (!Object.hasOwn(SECRETS, name)) throw new AppError("Unknown setting."); const v = text(500).parse(value), others = (GROQ_KEYS as readonly string[]).includes(name) ? GROQ_KEYS.filter((k) => k !== name) : [];
+  for (const o of others) if (v && v === (await getSecret(o))) throw new AppError(`This is the same key as ${SECRETS[o]}. Use a key from a different Groq organization.`); await setSecret(name, v || null, u.id); await audit({ query }, u, value.trim() ? "settings.key_saved" : "settings.key_removed", "settings", null, SECRETS[name]); });
 export const testIntegration = async (what: "ai" | "search") => guard("settings", async () => {
   if (what === "search") { await wrap(webSearch(`connection test ${Date.now()}`)); return "Web search works"; }
   // Each key is tested by itself. Otherwise a working key would hide a broken one.

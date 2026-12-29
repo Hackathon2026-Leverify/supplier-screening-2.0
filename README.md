@@ -47,7 +47,7 @@ Vercel also works. `vercel.json` checks once a day, which every Vercel plan allo
 - Uploads are limited to 3.5 MB. Netlify and Vercel also limit backup restores to about 4.5 MB, so restore larger backups from a computer connected to the same database.
 - PDF reports show characters outside the Latin alphabet as `?`. Excel and CSV keep them.
 - The AI analyses up to 400 brands per scan, wishlist matches first. The rest are scored from page data.
-- Groq's free plan has daily request and token limits. A supplier with hundreds of brands uses roughly 60,000 tokens, so expect only a few such scans a day. When the limit is reached, the scan still finishes and says which AI steps are missing. Scan again later to fill them in. When Groq key 1 reaches its limit, the app moves on to Groq key 2, then Gemini, then the smaller backup model. Reports say when Gemini or the backup model was used. Groq counts limits per organization, so two keys from one organization share the same limit.
+- Groq's free plan has daily request and token limits. A supplier with hundreds of brands uses roughly 60,000 tokens, so expect only a few such scans a day. When the limit is reached, the scan still finishes and says which AI steps are missing. Scan again later to fill them in. When Groq key 1 reaches its limit, the app moves on to Groq keys 2, 3 and 4, then Gemini, then the smaller backup model. Reports say when Gemini or the backup model was used. Groq counts limits per organization, so keys from one organization share the same limit.
 
 ## Tests
 

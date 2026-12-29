@@ -4,9 +4,12 @@ import { decrypt, encrypt } from "./crypto";
 export const SECRETS = {
   AI_API_KEY: "Groq key 1",
   AI_API_KEY_2: "Groq key 2",
+  AI_API_KEY_3: "Groq key 3",
+  AI_API_KEY_4: "Groq key 4",
   GEMINI_API_KEY: "Gemini key",
   TAVILY_API_KEY: "Tavily search key",
 } as const;
+export const GROQ_KEYS = ["AI_API_KEY", "AI_API_KEY_2", "AI_API_KEY_3", "AI_API_KEY_4"] as const;
 export type SecretName = keyof typeof SECRETS;
 
 export type AppSettings = {

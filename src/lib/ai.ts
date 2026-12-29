@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { query } from "./db";
 import { sha256 } from "./crypto";
-import { getSecret, getSettings } from "./settings";
+import { getSecret, getSettings, GROQ_KEYS } from "./settings";
 
 /** Ask the job engine to pause and try again without using up an attempt. */
 export class RetryLater extends Error { constructor(public seconds: number, message: string) { super(message); } }
@@ -115,16 +115,16 @@ export class Chain implements AIProvider {
 export const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai";
 const GEMINI: Fallback = { small: false, note: "Some AI steps used Google Gemini because Groq had reached its limit or was not available." };
 const SMALL: Fallback = { small: true, note: "Some AI steps used the smaller backup model because the main model had reached its limit. Check those results more carefully." };
-/** Both Groq keys with the main model, then Gemini, then the smaller Groq model. */
+/** Every Groq key with the main model, then Gemini, then the smaller Groq model. */
 export async function getLinks(): Promise<(Link & { name: string })[]> {
-  const [one, two, gemini, s] = await Promise.all([getSecret("AI_API_KEY"), getSecret("AI_API_KEY_2"), getSecret("GEMINI_API_KEY"), getSettings()]);
-  const groq = [[one, "Groq key 1"], [two, "Groq key 2"]].filter(([k], i) => k && (i === 0 || k !== one)) as [string, string][];
+  const [keys, gemini, s] = await Promise.all([Promise.all(GROQ_KEYS.map((k) => getSecret(k))), getSecret("GEMINI_API_KEY"), getSettings()]);
+  const groq = keys.map((k, i) => [k, i + 1] as [string, number]).filter(([k], i) => k && keys.indexOf(k) === i);
   const link = (name: string, base: string, key: string, model: string, price: [number, number] | null, tag = "", fallback?: Fallback) => ({ name, id: sha256(`${base} ${model} ${key}`), ai: new OpenAICompatible(base, key, model, price, tag), fallback });
   const price: [number, number] = [s.aiInputPrice, s.aiOutputPrice], small = s.aiBackupModel && s.aiBackupModel !== s.aiModel;
   return [
-    ...groq.map(([k, n]) => link(n, s.aiBaseUrl, k, s.aiModel, price, n === "Groq key 2" ? " (key 2)" : "")),
+    ...groq.map(([k, n]) => link(`Groq key ${n}`, s.aiBaseUrl, k, s.aiModel, price, n > 1 ? ` (key ${n})` : "")),
     ...(gemini ? [link("Gemini", GEMINI_URL, gemini, s.geminiModel, null, "", groq.length ? GEMINI : undefined)] : []),
-    ...(small ? groq.map(([k, n]) => link(`${n}, backup model`, s.aiBaseUrl, k, s.aiBackupModel, price, " (backup model)", SMALL)) : []),
+    ...(small ? groq.map(([k, n]) => link(`Groq key ${n}, backup model`, s.aiBaseUrl, k, s.aiBackupModel, price, " (backup model)", SMALL)) : []),
   ];
 }
 export async function getProvider(): Promise<AIProvider | null> {

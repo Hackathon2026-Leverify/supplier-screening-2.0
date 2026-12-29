@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AnswerTooLong, Chain, Down, forGemini, getProvider, QuotaUsed, RetryLater, Unavailable, type Fallback } from "@/lib/ai";
+import { AnswerTooLong, Chain, Down, forGemini, getLinks, getProvider, QuotaUsed, RetryLater, Unavailable, type Fallback } from "@/lib/ai";
 import { getDb, query } from "@/lib/db";
 import { saveSettings, DEFAULTS } from "@/lib/settings";
 const says = (x: string | Error) => ({ complete: vi.fn(async () => { if (x instanceof Error) throw x; return { role: "assistant" as const, content: x }; }) });
@@ -23,7 +23,7 @@ describe("order of keys", () => {
   });
 });
 describe("real requests", () => {
-  const names = ["AI_API_KEY", "GROQ_API_KEY", "AI_API_KEY_2", "GEMINI_API_KEY"]; let calls: { host: string; key: string; body: any }[], out: Record<string, () => Response>;
+  const names = ["AI_API_KEY", "GROQ_API_KEY", "AI_API_KEY_2", "AI_API_KEY_3", "AI_API_KEY_4", "GEMINI_API_KEY"]; let calls: { host: string; key: string; body: any }[], out: Record<string, () => Response>;
   const reply = (m: any) => new Response(JSON.stringify({ choices: [{ message: m }], usage: { prompt_tokens: 1, completion_tokens: 1 } })), full = () => new Response("Rate limit. Please try again in 5h1m2.5s", { status: 429 });
   beforeAll(async () => { await getDb(); }); afterEach(() => { vi.unstubAllGlobals(); for (const k of names) delete process.env[k]; });
   beforeEach(async () => {
@@ -38,6 +38,11 @@ describe("real requests", () => {
     out.gem = () => new Response(JSON.stringify([{ error: { status: "RESOURCE_EXHAUSTED", message: "Please retry in 12.5s", details: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }] } }]), { status: 429 });
     x = await ask(); expect(x.m.content).toBe("one openai/gpt-oss-20b"); expect(x.used.mock.calls[0][0].small).toBe(true);
     expect((await query("select 1 from api_usage where provider like 'generative%' and cost_usd is null and ok")).length).toBe(1);
+  });
+  it("uses keys 3 and 4 before Gemini, also when earlier ones are empty or repeated", async () => {
+    process.env.AI_API_KEY_3 = `thr-${n}`; process.env.AI_API_KEY_4 = `fou-${n}`; for (const [k, next] of [["one", "two"], ["two", "thr"], ["thr", "fou"]]) { out[`${k} openai/gpt-oss-120b`] = full; const x = await ask(); expect(x.m.content).toBe(`${next} openai/gpt-oss-120b`); expect(x.used).not.toHaveBeenCalled(); }
+    out["fou openai/gpt-oss-120b"] = full; expect((await ask()).m.content).toBe("gem gemini-3.8-flash"); expect((await query("select 1 from api_usage where operation='t (key 4)'")).length).toBe(2);
+    out = {}; for (const k of ["AI_API_KEY", "AI_API_KEY_2", "GEMINI_API_KEY"]) delete process.env[k]; process.env.AI_API_KEY_3 = process.env.AI_API_KEY_4 = `new-${n}`; expect((await ask()).m.content).toBe("new openai/gpt-oss-120b"); expect((await getLinks()).map((l) => l.name)).toEqual(["Groq key 3", "Groq key 3, backup model"]);
   });
   it("skips a refused Gemini key and works with Gemini alone", async () => {
     out.one = full; out.two = full; out.gem = () => new Response(JSON.stringify([{ error: { code: 400, message: "Please pass a valid API key" } }]), { status: 400 }); await expect(ask()).rejects.toThrow(/quota|rate limit/i);
