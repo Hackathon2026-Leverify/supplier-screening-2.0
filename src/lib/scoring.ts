@@ -1,6 +1,6 @@
 import type { AppSettings } from "./settings";
-import { countryCode, EMBARGOED, HIGH_RISK, REGION_220 } from "./countries";
-import { categoryFit, type SupplierFit } from "./usfit";
+import { countryCode, EMBARGOED, HIGH_RISK, inText, REGION_220 } from "./countries";
+import { categoryFit, usSelling, type SupplierFit, type UsSelling } from "./usfit";
 import { isProhibited, rulesFor, SELLER_CENTRAL } from "./rules";
 
 export type Status = "positive" | "negative" | "unverified";
@@ -15,12 +15,12 @@ export type BrandFacts = {
 export type Wish = { matchType: string; confidence: number; priority: "High" | "Medium" | "Low" } | null;
 export type BrandInput = {
   brand: string; facts: BrandFacts; wish: Wish; wantedCategories: string[]; wishlistSize: number; strategy: string;
-  productCount: number; mentions: number; supplierCountry: string | null; supplierType: string; credibility: number; conflicts: string[];
+  productCount: number; mentions: number; supplierCountry: string | null; /** Set when the country is only likely: what points to it. */ countryBasis?: string | null; supplierType: string; credibility: number; conflicts: string[];
 };
 export type Verdict = "GO" | "CONDITIONAL" | "NO-GO";
 export type BrandScore = {
   total: number; verdict: Verdict; explanation: string; dimensions: Record<"portfolio" | "geographic" | "technical" | "amazon" | "risk", Dimension>;
-  positives: string[]; negatives: string[]; unverified: string[]; nextSteps: string[];
+  positives: string[]; negatives: string[]; unverified: string[]; nextSteps: string[]; usSelling?: UsSelling | null;
 };
 export const emptyFacts = (): BrandFacts => ({ category: null, subcategory: null, electrical: "unknown", voltage: "unknown", voltageEvidence: null, usMarketEvidence: null, usRightsEvidence: null, authorizationEvidence: null, standardsEvidence: null, usVariantEvidence: null, riskEvidence: null, classifiedBy: "none" });
 const r1 = (n: number) => Math.round(n * 10) / 10;
@@ -49,19 +49,19 @@ export function scoreBrand(i: BrandInput, t: Pick<AppSettings, "goThreshold" | "
     : strat ? { label: "Sourcing strategy", points: 3, max: 4, status: "positive", reason: "The category appears in the sourcing strategy in Settings." }
     : { label: "Sourcing strategy", points: 1, max: 4, status: "unverified", reason: "No direct link to the current sourcing strategy." });
 
-  const G: Part[] = [];
-  G.push(us ? { label: "Supplier country", points: 5, max: 5, status: "positive", reason: "The supplier operates in the United States." }
-    : !cc ? { label: "Supplier country", points: 1, max: 5, status: "unverified", reason: "Supplier country is unknown." }
+  const G: Part[] = [], from = inText(i.supplierCountry), sell = usSelling(f.category, i.supplierCountry, f), likely = i.countryBasis ? ` This comes from ${i.countryBasis}, so confirm it.` : "";
+  G.push(us ? { label: "Supplier country", points: likely ? 4 : 5, max: 5, status: likely ? "unverified" : "positive", reason: likely ? `The supplier is probably in the United States.${likely}` : "The supplier operates in the United States." }
+    : !cc ? { label: "Supplier country", points: 1, max: 5, status: "unverified", reason: "No country could be found for this supplier. Add it with Edit, then scan again." }
     : EMBARGOED.has(cc) ? { label: "Supplier country", points: 0, max: 5, status: "negative", reason: `${i.supplierCountry} is under a comprehensive US embargo.`, url: "https://ofac.treasury.gov/sanctions-programs-and-country-information" }
     : HIGH_RISK.has(cc) ? { label: "Supplier country", points: 0.5, max: 5, status: "negative", reason: `${i.supplierCountry} is subject to extensive US sanctions or trade controls.`, url: "https://ofac.treasury.gov/sanctions-programs-and-country-information" }
-    : { label: "Supplier country", points: ["CA", "MX"].includes(cc) ? 3.5 : 2.5, max: 5, status: "unverified", reason: `The supplier is in ${i.supplierCountry}, so goods must be imported.` });
+    : { label: "Supplier country", points: ["CA", "MX"].includes(cc) ? 3.5 : 2.5, max: 5, status: "negative", reason: abroad(i.supplierCountry!, !!likely) + likely });
   G.push(f.usMarketEvidence ? { label: "US market products", points: 5, max: 5, status: "positive", reason: quoted(f.usMarketEvidence), url: f.usMarketEvidence.url }
-    : { label: "US market products", points: us ? 3 : 1, max: 5, status: "unverified", reason: us ? "Likely intended for the US market because the supplier is US-based, but not stated." : "No evidence that these are US-market products." });
+    : { label: "US market products", points: us ? 3 : 1, max: 5, status: "unverified", reason: us ? "Likely intended for the US market because the supplier is US-based, but not stated." : cc ? `Nothing shows that these are US versions. Goods sold in ${from} are often made for that market, so ask for US versions.` : "No evidence that these are US-market products." });
   G.push(f.usRightsEvidence ? { label: "US distribution rights", points: 6, max: 6, status: "positive", reason: `${quoted(f.usRightsEvidence)} This is the supplier's own claim, so confirm it with the brand.`, url: f.usRightsEvidence.url }
     : f.authorizationEvidence ? { label: "US distribution rights", points: us ? 4 : 2, max: 6, status: "unverified", reason: "The supplier claims authorization, but no US territory is stated.", url: f.authorizationEvidence.url }
-    : { label: "US distribution rights", points: us ? 1.5 : 0, max: 6, status: "unverified", reason: "No evidence of US distribution rights." });
+    : { label: "US distribution rights", points: us ? 1.5 : 0, max: 6, status: "unverified", reason: cc && !us ? `No evidence of US distribution rights. A distributor in ${from} is often allowed to sell only in its own region.` : "No evidence of US distribution rights." });
   G.push(us ? { label: "Import complications", points: 4, max: 4, status: "positive", reason: "Domestic purchase, so no import by us is expected." }
-    : { label: "Import complications", points: cc && !EMBARGOED.has(cc) && !HIGH_RISK.has(cc) ? 1.5 : 0, max: 4, status: "unverified", reason: "Duties, tariffs and customs documents must be checked for each product.", url: "https://hts.usitc.gov/" });
+    : { label: "Import complications", points: cc && !EMBARGOED.has(cc) && !HIGH_RISK.has(cc) ? 1.5 : 0, max: 4, status: cc ? "negative" : "unverified", reason: cc ? `You would import from ${from}. Check duty, tariffs and customs documents for each product.` : "Duties, tariffs and customs documents must be checked for each product.", url: "https://hts.usitc.gov/" });
 
   const T: Part[] = [];
   const mainsRisk = !!cc && REGION_220.has(cc);
@@ -108,7 +108,10 @@ export function scoreBrand(i: BrandInput, t: Pick<AppSettings, "goThreshold" | "
   else if (total < t.conditionalThreshold) { verdict = "NO-GO"; explanation = `Scored ${total}/100, below the ${t.conditionalThreshold}-point minimum. This reflects low fit or missing evidence, not proof of a problem.`; }
   else if (total >= t.goThreshold && authorized) { verdict = "GO"; explanation = `Scored ${total}/100, with authorization claimed by the supplier. Confirm it with the brand before ordering.`; }
   else { verdict = "CONDITIONAL"; explanation = total >= t.goThreshold ? `Scored ${total}/100, but held at CONDITIONAL because no brand authorization evidence was found.` : `Scored ${total}/100. Resolve the open points before ordering.`; }
+  if (sell && cc && verdict !== "NO-GO") explanation += ` The supplier is ${likely ? "probably " : ""}in ${from} and you sell in the US${fit.status === "CHECK" ? `: ${fit.reason}` : ", so check US versions, US selling rights and import costs."}`;
   const next = [
+    cc && !us && !f.usMarketEvidence && !f.usVariantEvidence && "Ask the supplier in writing whether it stocks US versions with UPC codes.",
+    cc && !us && !f.usRightsEvidence && "Ask the brand for written permission to sell in the US.",
     !authorized && "Ask for a letter of authorization or a recent brand invoice.",
     "Check gating for sample ASINs in Seller Central.",
     f.electrical !== "no" && f.voltage === "unknown" && (f.electrical === "yes" ? "Get written confirmation of voltage and plug type." : "If the products are electrical, get written confirmation of voltage and plug type."),
@@ -118,7 +121,23 @@ export function scoreBrand(i: BrandInput, t: Pick<AppSettings, "goThreshold" | "
     rules[0] && rules[0].regulator !== "Amazon" && `Collect the documents needed for ${rules[0].label.toLowerCase()} (${rules[0].regulator}).`,
   ].filter(Boolean) as string[];
   const pick = (s: Status) => all.filter((p) => p.status === s).map((p) => `${p.label}: ${p.reason}`);
-  return { total, verdict, explanation, dimensions, positives: pick("positive"), negatives: pick("negative"), unverified: pick("unverified"), nextSteps: next };
+  return { total, verdict, explanation, dimensions, positives: pick("positive"), negatives: pick("negative"), unverified: pick("unverified"), nextSteps: next, usSelling: sell };
+}
+const abroad = (country: string, likely = false) => `The supplier is ${likely ? "probably " : ""}in ${inText(country)}, but you sell in the US. Its goods must be imported and may not be US versions.`;
+/** Reports made before US selling notes existed get them when opened. Scores and verdicts stay as they were. */
+export function withUsSelling<T extends { details: any; facts: any; country: string | null; verdict: string }>(e: T): T {
+  if (!e.details || e.details.usSelling !== undefined) return e;
+  const d = { ...e.details }, parts = d.dimensions?.geographic?.parts as Part[] | undefined, cc = countryCode(e.country), old = parts?.find((p) => p.label === "Supplier country");
+  if (!old || !cc) return e;
+  const unknown = /unknown/.test(old.reason);
+  d.usSelling = usSelling(e.facts?.category ?? null, e.country, e.facts ?? {});
+  if (d.usSelling && (unknown || (d.usSelling.status === "BLOCKED" && e.verdict !== "NO-GO"))) d.usSelling.points = [...d.usSelling.points, "This score was made before these checks. Scan the supplier again to update the score and verdict."];
+  if (cc !== "US" && !EMBARGOED.has(cc) && !HIGH_RISK.has(cc)) {
+    const fixed: Part = { ...old, status: "negative", reason: abroad(e.country!) }, was = `Supplier country: ${old.reason}`;
+    d.dimensions = { ...d.dimensions, geographic: { ...d.dimensions.geographic, parts: parts!.map((p) => (p === old ? fixed : p)) } };
+    d.unverified = (d.unverified ?? []).filter((x: string) => x !== was); d.negatives = [...(d.negatives ?? []).filter((x: string) => x !== was), `Supplier country: ${fixed.reason}`];
+  }
+  return { ...e, details: d };
 }
 
 export type Signals = {

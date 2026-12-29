@@ -10,6 +10,8 @@ export function countryCode(v: string | null | undefined): string | null {
   return ALIAS[k] ?? BY_NAME.get(k) ?? (NAME[v.trim().toUpperCase()] ? v.trim().toUpperCase() : null);
 }
 export const countryName = (v: string | null | undefined) => { const c = countryCode(v); return c ? NAME[c] : null; };
+/** The name as it reads inside a sentence, such as "in the United Kingdom". */
+export const inText = (v: string | null | undefined) => { const n = countryName(v) ?? v ?? "an unknown country"; return /^(United |Netherlands|Bahamas|Philippines|Maldives|Gambia|Dominican Rep|Central African Rep|Comoros|Seychelles)/.test(n) ? `the ${n}` : n; };
 /** Comprehensively sanctioned by the US. Confirm current programs with OFAC before relying on this. */
 export const EMBARGOED = new Set(["CU", "IR", "KP"]);
 /** Extensive but not comprehensive US sanctions or export controls. */

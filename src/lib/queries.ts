@@ -1,3 +1,4 @@
+import { withUsSelling } from "./scoring";
 import { one, query, SCOPED, wsParam } from "./db";
 import type { Workspace } from "./permissions";
 export const PAGE = 25;
@@ -66,8 +67,8 @@ export async function validationDetail(supplierId: string) {
   if (!v) return null;
   return { ...v, checks: await query("select c.*,u.name overridden_name from validation_checks c left join users u on u.id=c.overridden_by where validation_id=$1 order by number", [v.id]) } as any;
 }
-export const evaluations = (screeningId: string, limit = 1000) => query(`select e.*,b.name,b.origin,b.source_url,(select w.priority from brand_matches m join wanted_brands w on w.id=m.wanted_brand_id where m.supplier_brand_id=b.id and m.status='CONFIRMED' limit 1) wanted_priority
-  from brand_evaluations e join supplier_brands b on b.id=e.supplier_brand_id where e.screening_id=$1 order by e.score desc,b.name limit $2`, [screeningId, limit]);
+export const evaluations = async (screeningId: string, limit = 1000) => (await query<any>(`select e.*,(select s.country from suppliers s where s.id=b.supplier_id) country,b.name,b.origin,b.source_url,(select w.priority from brand_matches m join wanted_brands w on w.id=m.wanted_brand_id where m.supplier_brand_id=b.id and m.status='CONFIRMED' limit 1) wanted_priority
+  from brand_evaluations e join supplier_brands b on b.id=e.supplier_brand_id where e.screening_id=$1 order by e.score desc,b.name limit $2`, [screeningId, limit])).map(withUsSelling);
 export async function dashboard(ws: Workspace) {
   const all = (sql: string) => query(SCOPED + sql, [wsParam(ws)]);
   const [k, verdicts, countries, categories, trend, validation, activity, recent] = await Promise.all([

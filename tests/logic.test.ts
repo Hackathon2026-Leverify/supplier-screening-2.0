@@ -196,3 +196,32 @@ describe("US selling fit", () => {
     expect(r.verdict).toBe("NO-GO"); expect(r.explanation).toContain("120V");
   });
 });
+import { detectCountry } from "@/lib/country-detect";
+import { usSelling } from "@/lib/usfit";
+import { withUsSelling } from "@/lib/scoring";
+describe("supplier country and US selling notes", () => {
+  const abroad = (o = {}, x = {}) => scoreBrand(input({ supplierCountry: "United Kingdom", facts: { ...emptyFacts(), category: "Stationery", electrical: "no", classifiedBy: "ai", ...o }, ...x }), T);
+  const part = (r: any, l = "Supplier country") => r.dimensions.geographic.parts.find((p: any) => p.label === l);
+  it("finds the country from independent signs and never from the AI alone", () => {
+    const d = (o: any) => detectCountry({ text: "", ...o });
+    expect(d({ domain: "shop.co.uk", text: "Call +44 20 3790 8599" })).toMatchObject({ country: "United Kingdom", sure: true }); expect(d({ domain: "a.pl", aiCountry: "Poland" })).toMatchObject({ country: "Poland", sure: true });
+    expect(d({ domain: "a.de" })).toMatchObject({ country: "Germany", sure: false }); expect(d({ domain: "a.com", text: "8403 Cross Park Dr, Austin, TX 78754. 866-369-3394" })).toMatchObject({ country: "United States", sure: true });
+    expect(d({ domain: "a.com", aiCountry: "Germany" })).toBeNull(); expect(d({ domain: "a.io" })).toBeNull(); expect(d({ domain: "a.de", text: "+44 20 3790 8599" })).toBeNull();
+    expect(d({ domain: "a.eu", text: "1600 Amphitheatre Parkway, Mountain View, CA 94043\n+420 597 444 111" })).toMatchObject({ country: "Czechia", sure: false });
+    expect(d({ aiCountry: "Germany", headquarters: { quote: "Based in Berlin" } })).toMatchObject({ country: "Germany", sure: true }); expect(d({ registry: [{ exact: true, country: "US" }, { exact: true, country: "IN" }] })).toBeNull();
+  });
+  it("treats a known foreign country as a US selling problem, not as unverified", () => {
+    const r = abroad(); expect(part(r)).toMatchObject({ status: "negative", points: 2.5 }); expect(part(r).reason).toContain("in the United Kingdom, but you sell in the US"); expect(r.unverified.join()).not.toContain("Supplier country"); expect(part(r, "Import complications").status).toBe("negative");
+    expect(r.usSelling!.points.join(" ")).toMatch(/US version.*US rights.*Import/); expect(scoreBrand(input(), T).usSelling).toBeNull(); expect(part(scoreBrand(input({ supplierCountry: null }), T)).status).toBe("unverified");
+    expect(part(abroad({}, { countryBasis: "its .uk web address" })).reason).toMatch(/probably in the United Kingdom.*\.uk web address, so confirm/);
+  });
+  it("names the category problem for each brand", () => {
+    const s = (c: string | null, f = {}) => usSelling(c, "Germany", f)!; expect(s("Power Tools")).toMatchObject({ status: "BLOCKED", headline: "Do not buy Power Tools from Germany for Amazon US." }); expect(s("Power Tools").points[0]).toContain("120V");
+    expect(s("Board Games")).toMatchObject({ status: "CHECK" }); expect(s("Board Games").points[0]).toContain("Children's Product Certificate"); expect(s(null).status).toBe("UNKNOWN"); expect(s("Stationery", { usVariantEvidence: e }).points[0]).toContain(e.quote);
+  });
+  it("corrects older reports when they are opened, without changing scores", () => {
+    const details = { dimensions: { geographic: { score: 5, parts: [{ label: "Supplier country", points: 2.5, max: 5, status: "unverified", reason: "The supplier is in Germany, so goods must be imported." }] } }, unverified: ["Supplier country: The supplier is in Germany, so goods must be imported.", "x"], negatives: [] };
+    const o = { details: details as any, facts: { category: "Power Tools" }, country: "Germany", verdict: "CONDITIONAL" }, r = withUsSelling(o); expect(part(r.details)).toMatchObject({ status: "negative", points: 2.5 }); expect(r.details.unverified).toEqual(["x"]); expect(r.details.usSelling.points.at(-1)).toContain("Scan the supplier again");
+    expect(details.unverified.length).toBe(2); expect(withUsSelling({ ...o, country: null }).details).toBe(details);
+  });
+});

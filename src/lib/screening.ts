@@ -9,6 +9,7 @@ import { BrandIndex, normalizeBrand, type Match } from "./matching";
 import { emptyFacts, scoreBrand, scoreCredibility, supplierVerdict, type BrandFacts, type Evidence } from "./scoring";
 import { countryName } from "./countries";
 import { supplierFit } from "./usfit";
+import { detectCountry } from "./country-detect";
 import { matchSupplier } from "./match-store";
 
 export type UploadedBrand = { name: string; count: number };
@@ -210,7 +211,8 @@ export const screeningHandlers: Record<string, Handler> = {
       adverseHits: adverse.length, searched: !!st.searched, documents: f.documents || !!(st.catalogueBrands?.length), policies: f.policies, countryConflict: conflict,
     });
     const conflicts = conflict ? [`The form says ${s.country}, but a source places the company in ${hq}.`] : [];
-    const country = s.country ?? hq;
+    const found = s.country ? null : detectCountry({ headquarters: hq ? st.profile.headquarters : null, aiCountry: st.profile?.headquarters_country, registry: reg, domain: s.domain, text: src.filter((x) => x.source_type === "supplier_site").map((x) => x.content).join("\n") });
+    const country = s.country ?? found?.country ?? null, countryBasis = found && !found.sure ? found.basis : null;
     const cats = (await query<{ c: string }>("select distinct category as c from wanted_brands where category is not null and workspace is not distinct from (select workspace from suppliers where id=$1)", [s.id])).map((x) => x.c);
     const size = (await one<{ n: number }>("select count(*)::int n from wanted_brands where workspace is not distinct from (select workspace from suppliers where id=$1)", [s.id]))!.n;
     const siteSrc = src.filter((x) => x.source_type === "supplier_site" || x.source_type === "upload");
@@ -225,7 +227,7 @@ export const screeningHandlers: Record<string, Handler> = {
       facts.authorizationEvidence ??= claim.auth; facts.usRightsEvidence ??= claim.us;
       const mentions = siteSrc.reduce((n, x) => n + snippetsAround(b.name, x.content, 3).length, 0);
       const res = scoreBrand({ brand: b.name, facts, wish: w ? { matchType: w.match.type, confidence: w.match.confidence, priority: w.priority } : null, wantedCategories: cats, wishlistSize: size, // The strategy in Settings is the company's own, so it never shapes an outside user's report.
-        strategy: s.workspace ? "" : cfg.strategy, productCount: b.count, mentions, supplierCountry: country, supplierType: s.supplier_type, credibility: cred.score, conflicts }, cfg);
+        strategy: s.workspace ? "" : cfg.strategy, productCount: b.count, mentions, supplierCountry: country, countryBasis, supplierType: s.supplier_type, credibility: cred.score, conflicts }, cfg);
       return { b, k, facts, res };
     });
     const fit = supplierFit(scored.map((x) => ({ name: x.b.name, facts: x.facts })), st.profile, country);
@@ -240,7 +242,7 @@ export const screeningHandlers: Record<string, Handler> = {
       nextSteps: [...new Set([fit.status === "BLOCKED" && "Do not buy for Amazon US unless the supplier proves in writing that it stocks US versions.", fit.status === "PARTIAL" && "Leave out the categories marked Not suitable.", !scored.length && "Upload a catalogue or paste the brand list.", "Run Supplier Validation before opening an account.", ...scored.filter((x) => x.res.verdict !== "NO-GO").slice(0, 10).flatMap((x) => x.res.nextSteps.slice(0, 3))].filter(Boolean) as string[])].slice(0, 7),
       adverseSources: adverse.map((a) => ({ title: a.title, url: a.url })),
     };
-    const profile = { ...(st.profile ?? {}), emails: f.emails, phone: f.phone, address: f.address, founded: f.founded, domain: st.domain ?? null, registry: st.registry ?? [], site: st.site ?? null, aiUsed: !!st.profile || Object.keys(st.facts ?? {}).length > 0 };
+    const profile = { ...(st.profile ?? {}), emails: f.emails, phone: f.phone, address: f.address, founded: f.founded, domain: st.domain ?? null, registry: st.registry ?? [], site: st.site ?? null, country: country ? { name: country, sure: !countryBasis, basis: found?.basis ?? null } : null, aiUsed: !!st.profile || Object.keys(st.facts ?? {}).length > 0 };
     await tx(async (q) => {
       await q.query("delete from supplier_screenings where job_id=$1", [ctx.job.id]); // a retry replaces its own partial result
       await q.query("update supplier_screenings set is_current=false where supplier_id=$1 and is_current", [s.id]);
@@ -252,7 +254,7 @@ export const screeningHandlers: Record<string, Handler> = {
         join supplier_brands sb on sb.supplier_id=$3 and sb.normalized=x.k`,
         [sc.id, J(scored.map((x) => ({ k: x.k, score: x.res.total, p: x.res.dimensions.portfolio.score, g: x.res.dimensions.geographic.score, t: x.res.dimensions.technical.score, a: x.res.dimensions.amazon.score, r: x.res.dimensions.risk.score, verdict: x.res.verdict, details: x.res, facts: x.facts }))), s.id]);
       await q.query(`update supplier_brands sb set category=x.c from jsonb_to_recordset($2::jsonb) as x(k text,c text) where sb.supplier_id=$1 and sb.normalized=x.k and x.c is not null`, [s.id, J(scored.map((x) => ({ k: x.k, c: x.facts.category })))]);
-      await q.query("update suppliers set needs_review=true,country=coalesce(country,$2),updated_at=now() where id=$1", [s.id, hq]);
+      await q.query("update suppliers set needs_review=true,country=coalesce(country,$2),updated_at=now() where id=$1", [s.id, found?.sure ? found.country : null]);
     });
   },
   "screen.match": async (ctx) => { await matchSupplier(ctx.job.supplier_id); },
