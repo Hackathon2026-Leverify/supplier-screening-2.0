@@ -290,10 +290,23 @@ create unique index if not exists wanted_workspace_normalized_key on wanted_bran
 drop index if exists suppliers_domain_key;
 alter table wanted_brands drop constraint if exists wanted_brands_normalized_key;
 
+-- Bulk screening. The scans of one upload run one after another, in the order of the file.
+create table if not exists bulk_uploads (
+  id uuid primary key default gen_random_uuid(),
+  file_name text not null,
+  skipped jsonb not null default '[]',
+  created_by uuid references users(id) on delete set null,
+  created_at timestamptz not null default now(),
+  seen_at timestamptz
+);
+alter table research_jobs add column if not exists bulk_id uuid references bulk_uploads(id) on delete set null;
+alter table research_jobs add column if not exists bulk_position int;
+create index if not exists research_jobs_bulk_idx on research_jobs(bulk_id, bulk_position) where bulk_id is not null;
+
 -- Row level security with no policies: Supabase's public API keys can read nothing.
 -- The application connects as the table owner and enforces roles on the server.
 do $$ declare t text; begin
-  foreach t in array array['users','sessions','rate_limits','suppliers','research_jobs','supplier_screenings','supplier_brands','brand_evaluations','wanted_brands','brand_matches','supplier_validations','validation_checks','research_sources','supplier_notes','audit_logs','application_settings','api_usage','search_cache','assistant_messages'] loop
+  foreach t in array array['users','sessions','rate_limits','suppliers','research_jobs','bulk_uploads','supplier_screenings','supplier_brands','brand_evaluations','wanted_brands','brand_matches','supplier_validations','validation_checks','research_sources','supplier_notes','audit_logs','application_settings','api_usage','search_cache','assistant_messages'] loop
     execute format('alter table %I enable row level security', t);
   end loop;
 end $$;

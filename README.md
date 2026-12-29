@@ -52,3 +52,7 @@ Vercel also works. `vercel.json` checks once a day, which every Vercel plan allo
 ## Tests
 
 `npm test` and `npm run typecheck`
+
+## Bulk screening
+
+An admin or manager can upload a CSV or XLSX list with a Supplier Name and a Website column under **Screen Supplier**, up to 300 suppliers at a time. The scans run one after another. Suppliers already in the database are skipped. When the AI allowance runs out, the list pauses and continues by itself. Tavily's monthly search limit does not pause it: later reports then have less outside evidence and say so.

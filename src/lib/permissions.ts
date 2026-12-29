@@ -9,6 +9,7 @@ const matrix = {
   export: ["admin", "manager", "researcher", "viewer", "user"],
   assistant: ["admin", "manager", "researcher", "viewer", "user"],
   research: ["admin", "manager", "researcher", "user"],
+  bulkScreen: ["admin", "manager"],
   editBrands: ["admin", "manager", "researcher", "user"],
   note: ["admin", "manager", "researcher", "user"],
   assign: ["admin", "manager"],

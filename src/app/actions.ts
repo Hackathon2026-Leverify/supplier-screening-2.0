@@ -10,7 +10,7 @@ import { audit } from "@/lib/audit";
 import { ROLES, SIGNUP_ROLES, workspaceOf, type Permission, type Role } from "@/lib/permissions";
 import { normalizeWebsite } from "@/lib/net";
 import { COUNTRIES } from "@/lib/countries";
-import { readCatalogue, readTable, wantedRows, type WantedRow } from "@/lib/files";
+import { readCatalogue, readTable, supplierRows, wantedRows, type WantedRow } from "@/lib/files";
 import { cleanBrand } from "@/lib/html";
 import { normalizeBrand } from "@/lib/matching";
 import { matchWanted } from "@/lib/match-store";
@@ -173,6 +173,59 @@ export const resumeJob = async (jobId: string) => guard("research", async (u) =>
   try { await query("update research_jobs set status='QUEUED',tasks=$2::jsonb,error=null,finished_at=null,run_after=now(),lease_until=null where id=$1", [j.id, J(tasks)]); } catch { throw new AppError("Another scan of this supplier is already running."); }
   await audit({ query }, u, `${j.kind}.resumed`, "supplier", j.supplier_id, null); kick(true);
 });
+
+/* Bulk screening */
+const BULK_MAX = 300;
+type BulkRow = { name: string; url: string; domain: string };
+/** Splits a supplier list into rows that can be screened and rows that cannot, with the reason. */
+async function readBulk(form: FormData): Promise<{ file: string; ready: BulkRow[]; skipped: { name: string; reason: string }[] }> {
+  const f = form.get("file"); if (!(f instanceof File) || !f.size) throw new AppError("Choose a file.");
+  const rows = await wrap(readTable(f).then(supplierRows));
+  if (!rows.length) throw new AppError("The file has no suppliers in it.");
+  const ready = new Map<string, BulkRow>(), skipped: { name: string; reason: string }[] = [];
+  for (const r of rows) {
+    const label = (r.name || r.website).slice(0, 200), skip = (reason: string) => skipped.push({ name: label, reason });
+    let site: ReturnType<typeof normalizeWebsite> = null;
+    if (!r.website) { skip("No website"); continue; }
+    try { site = normalizeWebsite(r.website); } catch {}
+    if (!site || !site.domain.includes(".") || r.website.length > 500) { skip(`"${r.website.slice(0, 80)}" is not a valid website`); continue; }
+    if (ready.has(site.domain)) { skip(`${site.domain} is in the file more than once`); continue; }
+    ready.set(site.domain, { name: r.name.slice(0, 200) || site.domain, ...site });
+  }
+  for (const o of await query<{ name: string; domain: string }>("select name,domain from suppliers where workspace is null and domain=any($1::text[])", [[...ready.keys()]])) { skipped.push({ name: ready.get(o.domain)!.name, reason: `Already in the database as ${o.name}` }); ready.delete(o.domain); }
+  if (ready.size > BULK_MAX) throw new AppError(`This file has ${ready.size} new suppliers. Upload at most ${BULK_MAX} at a time.`);
+  return { file: f.name.slice(0, 200), ready: [...ready.values()], skipped: skipped.slice(0, 1000) };
+}
+/** Reads the file and says what would happen. Nothing is saved. */
+export const checkBulk = async (form: FormData) => guard("bulkScreen", async () => { const b = await readBulk(form); return { ready: b.ready.map((r) => r.name), skipped: b.skipped }; });
+export const startBulk = async (form: FormData) => guard("bulkScreen", async (u) => {
+  const b = await readBulk(form); if (!b.ready.length) throw new AppError("No row in this file can be screened.");
+  const bulk = await tx(async (q) => {
+    // Someone may have added one of them a moment ago. Those are left out.
+    const added = await q.query<{ id: string; domain: string }>("insert into suppliers(name,website,domain,supplier_type,created_by,updated_by) select x.name,x.url,x.domain,'Distributor',$2,$2 from jsonb_to_recordset($1::jsonb) x(name text,url text,domain text) on conflict do nothing returning id,domain", [J(b.ready), u.id]);
+    if (!added.length) throw new AppError("These suppliers were just added by someone else.");
+    const ids = new Map(added.map((s) => [s.domain, s.id])), [row] = await q.query<{ id: string }>("insert into bulk_uploads(file_name,skipped,created_by) values($1,$2::jsonb,$3) returning id", [b.file, J(b.skipped), u.id]);
+    const jobs = b.ready.filter((r) => ids.has(r.domain)).map((r, position) => ({ supplier: ids.get(r.domain), position, tasks: screeningTasks() }));
+    await q.query("insert into research_jobs(kind,supplier_id,tasks,state,created_by,bulk_id,bulk_position) select 'screening',x.supplier,x.tasks,'{\"manualBrands\":[],\"catalogueBrands\":[]}',$2,$3,x.position from jsonb_to_recordset($1::jsonb) x(supplier uuid,position int,tasks jsonb)", [J(jobs), u.id, row.id]);
+    await audit(q, u, "bulk_screening.started", "bulk_upload", row.id, b.file, null, { suppliers: jobs.length, skipped: b.skipped.length });
+    return row.id;
+  });
+  kick(true); return { id: bulk };
+});
+export const cancelBulk = async (bulkId: string) => guard("bulkScreen", async (u) => {
+  const r = await query("update research_jobs set status='CANCELLED',finished_at=now(),lease_until=null where bulk_id=$1 and status in ('QUEUED','RUNNING') returning id", [id.parse(bulkId)]);
+  if (!r.length) throw new AppError("This list has already finished.");
+  await audit({ query }, u, "bulk_screening.stopped", "bulk_upload", bulkId, null, null, { suppliers: r.length });
+});
+export const resumeBulk = async (bulkId: string) => guard("bulkScreen", async (u) => {
+  const r = await query(`update research_jobs j set status='QUEUED',error=null,finished_at=null,run_after=now(),lease_until=null,
+    tasks=(select jsonb_agg(case when t->>'status' in ('failed','running') then (t-'error')||'{"status":"pending","attempts":0,"waits":0}'::jsonb else t end order by n) from jsonb_array_elements(j.tasks) with ordinality x(t,n))
+    where j.bulk_id=$1 and j.status in ('FAILED','CANCELLED') and not exists(select 1 from research_jobs o where o.supplier_id=j.supplier_id and o.kind=j.kind and o.status in ('QUEUED','RUNNING')) returning id`, [id.parse(bulkId)]);
+  if (!r.length) throw new AppError("There is nothing left to continue.");
+  await query("update bulk_uploads set seen_at=null where id=$1", [bulkId]);
+  await audit({ query }, u, "bulk_screening.continued", "bulk_upload", bulkId, null, null, { suppliers: r.length }); kick(true);
+});
+export const seenBulk = async (bulkId: string) => guard("bulkScreen", async (u) => { await query("update bulk_uploads set seen_at=now() where id=$1 and created_by=$2", [id.parse(bulkId), u.id]); });
 
 /* Suppliers */
 export const updateSupplier = async (sid: string, form: Record<string, string>) => guard("editSupplier", async (u) => {

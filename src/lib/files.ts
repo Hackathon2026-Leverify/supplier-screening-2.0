@@ -47,6 +47,19 @@ function count(names: string[]): UploadedBrand[] {
   for (const n of names) { const c = cleanBrand(n); if (!c) continue; const k = c.toLowerCase(), o = m.get(k); o ? o.count++ : m.set(k, { name: c, count: 1 }); }
   return [...m.values()].slice(0, 1000);
 }
+/** Supplier names and website cells from an uploaded list. Without column titles, the column with the web addresses is found by its content. */
+export function supplierRows(rows: string[][]): { name: string; website: string }[] {
+  const h = headerAt(rows, /^((supplier|company|vendor|distributor)('s)? ?)?(web ?-?site|web|url|domain|link|site)( ?(link|url|address|name))?$/i);
+  let w = h?.col ?? -1, from = h ? h.row + 1 : 0, n = -1;
+  if (h) { const t = rows[h.row]; n = t.findIndex((c) => /^(supplier|company|vendor|distributor|business)('s)? ?name$|^name$/i.test(c)); if (n < 0) n = t.findIndex((c, i) => i !== w && /^(suppliers?|company|vendor|distributor)$/i.test(c)); }
+  else {
+    const score = (c: number) => rows.slice(0, 50).filter((r) => /^(https?:\/\/)?([a-z0-9-]+\.)+[a-z]{2,}(\/\S*)?$/i.test(r[c] ?? "")).length, cols = Math.max(0, ...rows.slice(0, 50).map((r) => r.length));
+    for (let c = 0, best = 0; c < Math.min(cols, 50); c++) { const s = score(c); if (s > best) { best = s; w = c; } }
+    if (w < 0) throw new Error("No website column was found. Add a column titled Website.");
+  }
+  if (n < 0) n = rows.slice(from, from + 1)[0]?.findIndex((c, i) => i !== w && /[a-z]{2}/i.test(c)) ?? -1;
+  return rows.slice(from).map((r) => ({ name: (n < 0 ? "" : r[n] ?? "").trim(), website: (r[w] ?? "").trim() })).filter((r) => r.name || r.website);
+}
 export type WantedRow = { name: string; category?: string; subcategory?: string; website?: string; priority?: string; marketplace?: string; notes?: string; status?: string; aliases?: string };
 const COLS: Record<keyof WantedRow, RegExp> = { name: /^(brand|brand ?name|name|brands)$/i, category: /^(product )?category$/i, subcategory: /^sub-? ?category$/i, website: /^(brand )?(website|url|site)$/i, priority: /^priority$/i, marketplace: /^(target )?marketplace$/i, notes: /^(additional )?notes?$/i, status: /^status$/i, aliases: /^(aliases|alternative names?|also known as)$/i };
 export function wantedRows(rows: string[][]): WantedRow[] {
