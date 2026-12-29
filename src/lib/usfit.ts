@@ -67,9 +67,17 @@ const isComputer = (t: string) => !isNet(t) && COMPUTER.test(t) && !/lighting|la
 const isRadio = (t: string) => !isComputer(t) && !isUsb(t) && [TWO_WAY, CORDLESS, MOBILE, WIRELESS_MIC, ANY_RADIO].some((r) => r.test(t));
 const isMains = (t: string, f: Facts) => !LOW_VOLTAGE.test(t) && !TWO_WAY.test(t) && !MOBILE.test(t) && !isUsb(t) && !isComputer(t) && !PASSIVE.test(t) && !/solar (panels?|plates?|modules?)/i.test(t) && !(BATTERY.test(t) && !BIG_BATTERY.test(t)) && !(INSTRUMENT.test(t) && /guitars?|bass/i.test(t) && !POWERED_INSTRUMENT.test(t)) && (MAINS.test(t) || (INSTRUMENT.test(t) && POWERED_INSTRUMENT.test(t)) || (f.electrical === "yes" && !((TOYS.test(t) || SPORTS.test(t)) && !POWERED.test(t))));
 
+const FOOD = /\b(foods?|foodstuffs?|grocer(y|ies)|gourmet|deli|delicatessen|meats?|beef|pork|poultry|chicken|lamb|ham|jamon|prosciutto|sausages?|salami|charcuterie|bacon|jerky|foie gras|seafoods?|fish|shellfish|shrimps?|lobsters?|crabs?|oysters?|salmon|tuna|caviar|roe|escargots?|truffles?|mushrooms?|cheeses?|dairy|milk|butter|yogh?urts?|eggs?|ice cream|frozen (meals?|desserts?)|breads?|bakery|baked goods|baking mix(es)?|cakes?|cookies?|biscuits?|crackers?|pastry|pastries|desserts?|chocolates?|cand(y|ies)|confection\w*|sweets|snacks?|(potato|tortilla) chips|peanuts?|almonds?|cashews?|(mixed|roasted|edible) nuts|nuts (and|&) (seeds|dried fruits?)|cereals?|granola|oatmeal|pastas?|noodles?|rice|flour|beans?|spices?|seasonings?|sauces?|condiments?|mustards?|ketchup|mayonnaise|vinegars?|(olive|cooking|vegetable) oils?|honey|syrups?|jams|fruit preserves|pickles?|olives?|soups?|fruits?|vegetables?|fresh produce|coffees?|teas?|juices?|sodas?|drinks?|beverages?|bottled water|beers?|liqueurs?|infant formula|protein (bars?|powders?)|(sports|hydration (and|&)) nutrition|electrolytes?|meal (kits?|replacements?)|(pet|dog|cat) treats?)\b/i;
+/** Goods used with food, which do not expire, such as a coffee machine, a lunch box or restaurant equipment. */
+const NOT_FOOD = /equipment|machin|\bmakers?\b|appliances?|cookers?|grinders?|slicers?|processors?|processing|frothers?|dispensers?|containers?|storage|packag|(?<!tea )\bbags?\b|\bboxes\b|\bbox\b|trays?\b|\w+ware\b|utensils?|cutlery|\btools?\b|supplies|service|warmers?|\bmugs?\b|(?<!k-)\bcups?\b|\bpots?\b|\btables?\b|towels?|thermometers?|\bscales?\b|chemicals?|\btoys?\b|\bgames?\b|plush|mou?lds?\b|\bpans?\b|\bracks?\b|coolers?|filters?|\bbooks?\b|candles?|soaps?|fragrance|displays?|grade\b|labels?|bowls?|feeders?|lures?|baits?|\btraps?\b|trucks?|\bcarts?\b|paints?|tanks?|aquarium|radios?|blasting|toppers?|decorations?|accessor|adhesives?|sensors?|fixtures?|fountains?/i;
+/** Food and drink. It expires, so it is a no from every supplier, in the US too. */
+export const isFood = (category: string | null) => { const t = clean(category).normalize("NFD").replace(/\p{M}/gu, ""); return FOOD.test(t) && !NOT_FOOD.test(t); };
+const EXPIRES = "Food and drink expire. Stock can pass its date in storage or on the way, Amazon removes units close to expiry, and many items need cold shipping and approval to sell.";
+
 /** Every separate problem that applies to this category when it comes from abroad. */
 export function usFactors(category: string | null, country: string | null, f: Facts = {}): Factor[] {
   const cc = countryCode(country), t = clean(category), out: Factor[] = [], add = (label: string, text: string) => out.push({ label, text });
+  if (isFood(category)) add("Food and expiry", `f${EXPIRES.slice(1)}`);
   if (!cc || cc === "US") return out;
   const from = inText(country), near = ["CA", "MX"].includes(cc), v220 = REGION_220.has(cc), net = isNet(t), mains = isMains(t, f), hz = HZ60.has(cc) ? "" : ", 50 Hz";
   if (FIREARM.test(t) || /firearm|handgun|pistol|\brifle|ammunition/i.test(t)) add("Firearm rules", `guns, ammunition and many gun parts need a US import permit from the ATF, and ${from} may need its own export licence. Amazon also bans many gun parts and accessories. A few items, such as cases and cleaning kits, may be exempt.`);
@@ -96,9 +104,10 @@ export function usFactors(category: string | null, country: string | null, f: Fa
   return out;
 }
 
-/** Heavy and oversized goods from outside the US are always a no, even when nothing else stops them: shipping takes the margin. */
+/** Food is always a no, from any country. Heavy and oversized goods are a no from outside the US, because shipping takes the margin. */
 export function categoryFit(category: string | null, country: string | null, f: Facts = {}): Fit {
   const fit = baseFit(category, country, f), cc = countryCode(country);
+  if (isFood(category) && !(cc && EMBARGOED.has(cc)) && !isProhibited(clean(category))) return { status: "BLOCKED", reason: EXPIRES, url: "https://www.fda.gov/food" };
   if (!cc || cc === "US" || !isBulky(clean(category))) return fit;
   return fit.status === "BLOCKED" ? { ...fit, reason: `${fit.reason} ${COSTLY}` } : { status: "BLOCKED", reason: `${/solar/i.test(category!) ? "Solar panels have no voltage problem, but they are large and heavy. " : ""}${COSTLY}`, url: "https://sell.amazon.com/fulfillment-by-amazon" };
 }
@@ -146,6 +155,7 @@ type Rights = Partial<Pick<BrandFacts, "usRightsEvidence">>;
 /** What can go wrong when this brand is bought from this supplier and sold on Amazon US. Null when the supplier is in the US. */
 export function usSelling(category: string | null, country: string | null, f: Facts & Rights = {}): UsSelling | null {
   const cc = countryCode(country), what = category ?? "this brand's products";
+  if (isFood(category) && (!cc || cc === "US")) return { status: "BLOCKED", headline: `Do not buy ${what} for Amazon US${cc ? ", even from a US supplier" : ""}.`, points: usFactors(category, country, f).map((r) => `${r.label}: ${r.text}`), risks: ["Food and expiry"], url: "https://www.fda.gov/food" };
   if (cc === "US") return null;
   if (!cc) return { status: "UNKNOWN", headline: "The supplier's country is not known, so US selling problems cannot be judged.", points: ["Find out where the supplier ships from, add the country with Edit, then scan again."] };
   const from = inText(country), fit = categoryFit(category, country, f), risks = usFactors(category, country, f), stock = f.usVariantEvidence ?? f.usMarketEvidence;
@@ -190,7 +200,7 @@ export function supplierFit(brands: { name: string; facts: Facts & { category: s
   const basis = useBrands ? "brands" as const : "profile" as const, blocked = items.filter((x) => x.fit.status === "BLOCKED").length, share = blocked / items.length;
   const why = new Map<string, number>(); for (const x of items) if (x.fit.status === "BLOCKED") for (const l of x.risks) why.set(l, (why.get(l) ?? 0) + 1);
   const main = [...why].sort((a, b) => b[1] - a[1]).map(([l, n]) => `${l.toLowerCase()} (${n})`).join(", ");
-  if (share >= 0.5 || (core && share >= 0.3)) return { status: "BLOCKED", basis, rows, summary: `${blocked} of ${items.length} ${what} cannot be bought in ${inText(country)} and sold on Amazon US as they are.${main ? ` Reasons: ${main}.` : ""} ${rows[0].reason}` };
+  if (share >= 0.5 || (core && share >= 0.3)) return { status: "BLOCKED", basis, rows, summary: `${blocked} of ${items.length} ${what} ${!countryCode(country) || countryCode(country) === "US" ? "are not suitable for Amazon US" : `cannot be bought in ${inText(country)} and sold on Amazon US as they are`}.${main ? ` Reasons: ${main}.` : ""} ${rows[0].reason}` };
   if (blocked) return { status: "PARTIAL", basis, rows, summary: `${blocked} of ${items.length} ${what} are not suitable for Amazon US.${main ? ` Reasons: ${main}.` : ""} Buy only from the other categories.` };
   return items.some((x) => x.fit.status === "CHECK") ? { status: "CHECK", basis, rows, summary: "Nothing rules out Amazon US, but some categories need the checks below before you buy." }
     : { status: "SELLABLE", basis, rows, summary: "No category barrier to selling on Amazon US was identified." };

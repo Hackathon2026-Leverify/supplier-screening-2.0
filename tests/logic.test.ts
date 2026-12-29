@@ -276,3 +276,16 @@ describe("separate US problems", () => {
     expect(f.summary).toMatch(/Reasons: (radio frequency|voltage and plug) \(2\)/); expect(f.summary).toContain("mains frequency (1)"); const u = usSelling("Two-Way Radios", "Germany", { electrical: "yes" })!; expect(u.points[0]).toMatch(/^Radio frequency: /); expect(u.points.join()).not.toContain("220–240V"); expect(u.risks).toEqual(["Radio frequency"]);
   });
 });
+import { isFood } from "@/lib/usfit";
+describe("food and drink that expire", () => {
+  const food = ["Caviar", "foie gras", "Truffles", "wild mushrooms", "cheeses", "jamón", "prosciutto", "escargots", "pastas", "seafood", "meats", "gourmet groceries", "Mustard", "Emergency Food", "Snacks", "Beverages", "Coffee", "Tea Bags", "Coffee pods", "Liqueurs", "Cakes", "Sports Nutrition", "Hydration & Nutrition", "Pet Food", "Grocery & Gourmet Food"];
+  const not = ["Coffee Machines", "Commercial kitchen equipment", "food service supplies", "Food Storage Containers", "Drinkware", "Drinking Fountains", "Kitchen Appliances", "Kitchen Sinks", "Industrial and Food Service Chemicals", "Rice Cookers", "Meat Grinders", "Fish Tanks", "Fishing", "Ham Radio", "Semiconductor Chips", "Nuts & Bolts", "Game Supplements and Expansions", "Bean Bags", "Coffee Tables", "Toy Food", "Cosmetics", "Office Supplies", "Board Games"];
+  it("recognises food, but not goods used with food", () => { for (const c of food) expect(isFood(c), c).toBe(true); for (const c of not) expect(isFood(c), c).toBe(false); expect(isFood(null)).toBe(false); });
+  it("is a no from US, foreign and unknown countries", () => { for (const x of ["United States", "Italy", "Canada", null]) for (const c of food) { const f = categoryFit(c, x); expect(f.status, `${c} ${x}`).toBe("BLOCKED"); expect(f.reason).toMatch(/expire/); expect(usFactors(c, x).map((r) => r.label)).toContain("Food and expiry"); } expect(usSelling("Caviar", "United States")!.headline).toContain("even from a US supplier"); expect(usSelling("Memory", "United States")).toBeNull(); });
+  it("makes a US food supplier NO-GO, but only warns about a few food brands", () => {
+    const b = (name: string, category: string) => ({ name, facts: { ...emptyFacts(), category } }), v = (l: any[], p: any = null) => { const f = supplierFit(l, p, "United States"); return { f, v: supplierVerdict(l.map((x) => ({ name: x.name, score: 60, verdict: "CONDITIONAL" as const })), 6, 0, "United States", { goThreshold: 70, conditionalThreshold: 45 } as any, f) }; };
+    const all = v([b("A", "Caviar"), b("B", "Mustard"), b("C", "Truffles")]); expect(all.v.verdict).toBe("NO-GO"); expect(all.v.explanation).toContain("Reasons: food and expiry (3)"); expect(all.v.explanation).not.toContain("bought in");
+    const few = v([b("A", "Snacks"), b("B", "Office Supplies"), b("C", "Memory"), b("D", "Hand Tools")]); expect(few.f.status).toBe("PARTIAL"); expect(few.v.verdict).toBe("CONDITIONAL");
+    expect(v([], { product_categories: ["seafood", "cheeses", "Gift sets"] }).v.verdict).toBe("NO-GO"); expect(v([], { product_categories: ["commercial kitchen equipment", "cutlery"] }).v.verdict).toBe("CONDITIONAL");
+  });
+});
