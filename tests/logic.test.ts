@@ -268,7 +268,7 @@ describe("separate US problems", () => {
   });
   it("blocks guns and gun accessories, but not other kinds of gun", () => {
     for (const c of ["Firearms", "Handguns", "Firearm Accessories", "Shooting Accessories", "Muzzle Devices", "Weapon Lights", "Rifle Scopes", "Ammunition"]) { expect(st(c, "Germany", "no"), c).toBe("BLOCKED"); expect(F(c, "Germany", "no"), c).toContain("Firearm rules"); }
-    for (const c of ["Glue Guns", "Heat Guns", "Nail Guns", "Fiber Optics"]) expect(F(c, "Germany", "no"), c).not.toContain("Firearm rules"); expect(brandCategory("EOTech", "Optics")).toBe("Firearm Accessories"); expect(st("Firearm Accessories", "United States", "no")).not.toBe("BLOCKED");
+    for (const c of ["Glue Guns", "Heat Guns", "Nail Guns", "Fiber Optics"]) expect(F(c, "Germany", "no"), c).not.toContain("Firearm rules"); expect(brandCategory("EOTech", "Optics")).toBe("Firearm Accessories"); for (const c of ["Firearm Accessories", "Firearms", "Handguns", "Rifles"]) expect(st(c, "United States", "no"), c).toBe("BLOCKED");
   });
   it("does not blame voltage for USB, battery or solar goods", () => { for (const c of ["Headphones", "Headsets", "VR Headsets", "Game Controllers", "GPS Navigation", "Industrial Adhesives", "Memory", "Drones"]) { expect(st(c), c).not.toBe("BLOCKED"); expect(F(c), c).not.toContain("Voltage and plug"); } });
   it("sums the reasons up for the supplier and lists them for the brand", () => {
@@ -288,4 +288,11 @@ describe("food and drink that expire", () => {
     const few = v([b("A", "Snacks"), b("B", "Office Supplies"), b("C", "Memory"), b("D", "Hand Tools")]); expect(few.f.status).toBe("PARTIAL"); expect(few.v.verdict).toBe("CONDITIONAL");
     expect(v([], { product_categories: ["seafood", "cheeses", "Gift sets"] }).v.verdict).toBe("NO-GO"); expect(v([], { product_categories: ["commercial kitchen equipment", "cutlery"] }).v.verdict).toBe("CONDITIONAL");
   });
+});
+import { expiry } from "@/lib/usfit";
+describe("vitamins, supplements and cosmetics that expire", () => {
+  const yes = ["Vitamins", "Multivitamins", "Dietary Supplements", "Vitamins & Supplements", "Probiotics", "Herbal Supplements", "Cosmetics", "Makeup", "Beauty Products", "Skincare", "Skin Care", "Hair Care", "Hair Conditioners", "Perfumes", "Sunscreen", "Shampoo", "Nail Polish", "Fragrances"];
+  const no = ["Game Supplements and Expansions", "Makeup Brushes", "Cosmetic Bags", "Beauty Tools", "Hair Dryers", "Personal Care", "Beauty Devices", "Makeup Mirrors", "Air Conditioners", "Water Conditioners", "Air Fresheners", "Salon Equipment", "Pill Organizers", "Industrial Adhesives", "Air Care and Deodorizers", "Memory", "Board Games"];
+  it("recognises them, but not the goods used with them", () => { for (const c of yes) expect(expiry(c)?.label, c).toBe("Expiry date"); for (const c of no) expect(expiry(c), c).toBeNull(); expect(expiry("Caviar")!.label).toBe("Food and expiry"); expect(expiry(null)).toBeNull(); });
+  it("is a no from every country", () => { for (const x of ["United States", "Germany", null]) for (const c of yes) { expect(categoryFit(c, x).status, `${c} ${x}`).toBe("BLOCKED"); expect(usFactors(c, x)[0].label).toBe("Expiry date"); } expect(usSelling("Cosmetics", "United States")!.risks).toEqual(["Expiry date"]); expect(usSelling("Cosmetics", "Germany")!.points[0]).toMatch(/^Expiry date: cosmetics/); });
 });

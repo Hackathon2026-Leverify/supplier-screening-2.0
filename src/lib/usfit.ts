@@ -70,14 +70,29 @@ const isMains = (t: string, f: Facts) => !LOW_VOLTAGE.test(t) && !TWO_WAY.test(t
 const FOOD = /\b(foods?|foodstuffs?|grocer(y|ies)|gourmet|deli|delicatessen|meats?|beef|pork|poultry|chicken|lamb|ham|jamon|prosciutto|sausages?|salami|charcuterie|bacon|jerky|foie gras|seafoods?|fish|shellfish|shrimps?|lobsters?|crabs?|oysters?|salmon|tuna|caviar|roe|escargots?|truffles?|mushrooms?|cheeses?|dairy|milk|butter|yogh?urts?|eggs?|ice cream|frozen (meals?|desserts?)|breads?|bakery|baked goods|baking mix(es)?|cakes?|cookies?|biscuits?|crackers?|pastry|pastries|desserts?|chocolates?|cand(y|ies)|confection\w*|sweets|snacks?|(potato|tortilla) chips|peanuts?|almonds?|cashews?|(mixed|roasted|edible) nuts|nuts (and|&) (seeds|dried fruits?)|cereals?|granola|oatmeal|pastas?|noodles?|rice|flour|beans?|spices?|seasonings?|sauces?|condiments?|mustards?|ketchup|mayonnaise|vinegars?|(olive|cooking|vegetable) oils?|honey|syrups?|jams|fruit preserves|pickles?|olives?|soups?|fruits?|vegetables?|fresh produce|coffees?|teas?|juices?|sodas?|drinks?|beverages?|bottled water|beers?|liqueurs?|infant formula|protein (bars?|powders?)|(sports|hydration (and|&)) nutrition|electrolytes?|meal (kits?|replacements?)|(pet|dog|cat) treats?)\b/i;
 /** Goods used with food, which do not expire, such as a coffee machine, a lunch box or restaurant equipment. */
 const NOT_FOOD = /equipment|machin|\bmakers?\b|appliances?|cookers?|grinders?|slicers?|processors?|processing|frothers?|dispensers?|containers?|storage|packag|(?<!tea )\bbags?\b|\bboxes\b|\bbox\b|trays?\b|\w+ware\b|utensils?|cutlery|\btools?\b|supplies|service|warmers?|\bmugs?\b|(?<!k-)\bcups?\b|\bpots?\b|\btables?\b|towels?|thermometers?|\bscales?\b|chemicals?|\btoys?\b|\bgames?\b|plush|mou?lds?\b|\bpans?\b|\bracks?\b|coolers?|filters?|\bbooks?\b|candles?|soaps?|fragrance|displays?|grade\b|labels?|bowls?|feeders?|lures?|baits?|\btraps?\b|trucks?|\bcarts?\b|paints?|tanks?|aquarium|radios?|blasting|toppers?|decorations?|accessor|adhesives?|sensors?|fixtures?|fountains?/i;
-/** Food and drink. It expires, so it is a no from every supplier, in the US too. */
+/** Food and drink. */
 export const isFood = (category: string | null) => { const t = clean(category).normalize("NFD").replace(/\p{M}/gu, ""); return FOOD.test(t) && !NOT_FOOD.test(t); };
-const EXPIRES = "Food and drink expire. Stock can pass its date in storage or on the way, Amazon removes units close to expiry, and many items need cold shipping and approval to sell.";
+const HEALTH = /\b((multi-?)?vitamins?|(dietary|nutritional|health|herbal|sports?|protein|food) supplements?|supplements?|nutraceuticals?|probiotics?|collagen|creatine|pre-?workout|whey|omega-?3|fish oil|melatonin|herbal (remedies|products?))\b/i;
+const COSMETIC = /\b(cosmetics?|make-?up|beauty|skin ?care|hair ?care|lipsticks?|mascaras?|eyeliners?|nail polish(es)?|perfumes?|colognes?|fragrances?|sunscreens?|sun care|moisturi[sz]ers?|lotions?|(face|facial|skin|hand|body|anti-?aging) (creams?|serums?|masks?|oils?)|serums?|shampoos?|conditioners?|deodorants?|toiletries)\b/i;
+/** Goods used with cosmetics or supplements that do not expire, and other meanings of the same words. */
+const NOT_EXPIRING = /equipment|machin|appliances?|devices?|electric|\btools?\b|\bbags?\b|\bcases?\b|\bbox(es)?\b|organi[sz]ers?|containers?|storage|packag|bottles?|mirrors?|brush(es)?|tweezers?|clippers?|trimmers?|dryers?|straighteners?|\birons?\b|curlers?|furniture|\bchairs?\b|accessor|dispensers?|displays?|\bgames?\b|\btoys?\b|\bbooks?\b|expansions?|\bair (fresheners?|conditioners?|care)|water conditioners?|(fabric|leather|surface|power|signal|line) conditioners?|automotive|industrial|\bcar\b/i;
+export type Expiry = { label: string; what: string; text: string; url: string };
+const EXPIRY = {
+  food: { label: "Food and expiry", what: "food or drink", text: "Food and drink expire. Stock can pass its date in storage or on the way, Amazon removes units close to expiry, and many items need cold shipping and approval to sell.", url: "https://www.fda.gov/food" },
+  health: { label: "Expiry date", what: "a vitamin or supplement", text: "Vitamins and supplements expire. Stock can pass its date in storage or on the way, Amazon removes units close to expiry, and it asks for testing documents for many supplements.", url: "https://www.fda.gov/food/dietary-supplements" },
+  cosmetic: { label: "Expiry date", what: "a cosmetic or beauty product", text: "Cosmetics and skin care expire. Stock can pass its date in storage or on the way, Amazon removes units close to expiry, and many beauty brands are restricted.", url: "https://www.fda.gov/cosmetics" },
+} satisfies Record<string, Expiry>;
+/** Goods that expire: food, vitamins, supplements and cosmetics. They are a no from every supplier, in the US too. */
+export function expiry(category: string | null): Expiry | null {
+  if (isFood(category)) return EXPIRY.food;
+  const t = clean(category); if (NOT_EXPIRING.test(t)) return null;
+  return HEALTH.test(t) ? EXPIRY.health : COSMETIC.test(t) ? EXPIRY.cosmetic : null;
+}
 
 /** Every separate problem that applies to this category when it comes from abroad. */
 export function usFactors(category: string | null, country: string | null, f: Facts = {}): Factor[] {
   const cc = countryCode(country), t = clean(category), out: Factor[] = [], add = (label: string, text: string) => out.push({ label, text });
-  if (isFood(category)) add("Food and expiry", `f${EXPIRES.slice(1)}`);
+  const old = expiry(category); if (old) add(old.label, old.text[0].toLowerCase() + old.text.slice(1));
   if (!cc || cc === "US") return out;
   const from = inText(country), near = ["CA", "MX"].includes(cc), v220 = REGION_220.has(cc), net = isNet(t), mains = isMains(t, f), hz = HZ60.has(cc) ? "" : ", 50 Hz";
   if (FIREARM.test(t) || /firearm|handgun|pistol|\brifle|ammunition/i.test(t)) add("Firearm rules", `guns, ammunition and many gun parts need a US import permit from the ATF, and ${from} may need its own export licence. Amazon also bans many gun parts and accessories. A few items, such as cases and cleaning kits, may be exempt.`);
@@ -104,10 +119,11 @@ export function usFactors(category: string | null, country: string | null, f: Fa
   return out;
 }
 
-/** Food is always a no, from any country. Heavy and oversized goods are a no from outside the US, because shipping takes the margin. */
+/** Goods that expire are always a no, from any country. Heavy and oversized goods are a no from outside the US, because shipping takes the margin. */
 export function categoryFit(category: string | null, country: string | null, f: Facts = {}): Fit {
   const fit = baseFit(category, country, f), cc = countryCode(country);
-  if (isFood(category) && !(cc && EMBARGOED.has(cc)) && !isProhibited(clean(category))) return { status: "BLOCKED", reason: EXPIRES, url: "https://www.fda.gov/food" };
+  const old = expiry(category);
+  if (old && !(cc && EMBARGOED.has(cc)) && !isProhibited(clean(category))) return { status: "BLOCKED", reason: old.text, url: old.url };
   if (!cc || cc === "US" || !isBulky(clean(category))) return fit;
   return fit.status === "BLOCKED" ? { ...fit, reason: `${fit.reason} ${COSTLY}` } : { status: "BLOCKED", reason: `${/solar/i.test(category!) ? "Solar panels have no voltage problem, but they are large and heavy. " : ""}${COSTLY}`, url: "https://sell.amazon.com/fulfillment-by-amazon" };
 }
@@ -155,7 +171,8 @@ type Rights = Partial<Pick<BrandFacts, "usRightsEvidence">>;
 /** What can go wrong when this brand is bought from this supplier and sold on Amazon US. Null when the supplier is in the US. */
 export function usSelling(category: string | null, country: string | null, f: Facts & Rights = {}): UsSelling | null {
   const cc = countryCode(country), what = category ?? "this brand's products";
-  if (isFood(category) && (!cc || cc === "US")) return { status: "BLOCKED", headline: `Do not buy ${what} for Amazon US${cc ? ", even from a US supplier" : ""}.`, points: usFactors(category, country, f).map((r) => `${r.label}: ${r.text}`), risks: ["Food and expiry"], url: "https://www.fda.gov/food" };
+  const old = expiry(category);
+  if (old && (!cc || cc === "US")) return { status: "BLOCKED", headline: `Do not buy ${what} for Amazon US${cc ? ", even from a US supplier" : ""}.`, points: usFactors(category, country, f).map((r) => `${r.label}: ${r.text}`), risks: [old.label], url: old.url };
   if (cc === "US") return null;
   if (!cc) return { status: "UNKNOWN", headline: "The supplier's country is not known, so US selling problems cannot be judged.", points: ["Find out where the supplier ships from, add the country with Edit, then scan again."] };
   const from = inText(country), fit = categoryFit(category, country, f), risks = usFactors(category, country, f), stock = f.usVariantEvidence ?? f.usMarketEvidence;

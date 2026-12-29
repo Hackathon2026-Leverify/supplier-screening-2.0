@@ -1,6 +1,6 @@
 import type { AppSettings } from "./settings";
 import { countryCode, EMBARGOED, HIGH_RISK, inText, REGION_220 } from "./countries";
-import { categoryFit, isFood, usFactors, usSelling, type SupplierFit, type UsSelling } from "./usfit";
+import { categoryFit, expiry, usFactors, usSelling, type SupplierFit, type UsSelling } from "./usfit";
 import { isProhibited, rulesFor, SELLER_CENTRAL } from "./rules";
 
 export type Status = "positive" | "negative" | "unverified";
@@ -103,7 +103,7 @@ export function scoreBrand(i: BrandInput, t: Pick<AppSettings, "goThreshold" | "
   const total = r1(Object.values(dimensions).reduce((s, d) => s + d.score, 0));
   const authorized = !!(f.authorizationEvidence || f.usRightsEvidence);
   const fit = categoryFit(catText || null, i.supplierCountry, f), listed = !!cc && EMBARGOED.has(cc) || f.voltage === "220-240V" || banned;
-  const blockers = [!listed && fit.status === "BLOCKED" && (isFood(catText) ? "it is food or drink" : "it is not suitable for Amazon US from this country"),cc && EMBARGOED.has(cc) && "the supplier country is embargoed", f.voltage === "220-240V" && "the products are 220–240V only", banned && "Amazon prohibits or tightly restricts this category", f.riskEvidence && "a counterfeit or IP warning was found"].filter(Boolean) as string[];
+  const blockers = [!listed && fit.status === "BLOCKED" && (expiry(catText) ? `it is ${expiry(catText)!.what}` : "it is not suitable for Amazon US from this country"),cc && EMBARGOED.has(cc) && "the supplier country is embargoed", f.voltage === "220-240V" && "the products are 220–240V only", banned && "Amazon prohibits or tightly restricts this category", f.riskEvidence && "a counterfeit or IP warning was found"].filter(Boolean) as string[];
   // The category decides for non-US suppliers: a wishlist brand whose category can be sourced there stays open.
   const open = !!firm && !!cc && !us && !HIGH_RISK.has(cc) && ["CHECK", "SELLABLE"].includes(fit.status);
   let verdict: Verdict, explanation: string;

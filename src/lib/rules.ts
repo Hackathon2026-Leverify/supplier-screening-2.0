@@ -13,7 +13,7 @@ export const RULES: Rule[] = [
   { re: /jewel|watch/i, label: "Jewelry and watches", approval: true, concern: "Commonly needs category or brand approval and carries a higher counterfeit risk.", regulator: "Amazon", url: "https://sellercentral.amazon.com/help/hub/reference/G200333160" },
   { re: /apparel|cloth|shoe|footwear|fashion|handbag|luggage/i, label: "Apparel and footwear", approval: false, concern: "Many brands are restricted, and US textile labels must show fibre content and origin.", regulator: "FTC", url: "https://www.ftc.gov/business-guidance" },
   { re: /pet\b|pets|dog|cat food|animal/i, label: "Pet products", approval: false, concern: "Pet food falls under FDA rules, and flea and tick products under the EPA.", regulator: "FDA", url: "https://www.fda.gov/animal-veterinary" },
-  { re: /alcohol|wine|spirits|tobacco|vape|e-?cig|cannabis|cbd|firearms?\b(?! accessor)|\bhandguns?|\bpistols?\b|\brifles?\b|ammunition|knife weapon/i, label: "Prohibited or tightly restricted goods", approval: true, concern: "Amazon prohibits or tightly restricts these products for third-party sellers.", regulator: "Amazon", url: "https://sellercentral.amazon.com/help/hub/reference/G200164330" },
+  { re: /alcohol|wine|spirits|tobacco|vape|e-?cig|cannabis|cbd|firearms?\b|\bhandguns?|\bpistols?\b|\brifles?\b|ammunition|knife weapon/i, label: "Prohibited or tightly restricted goods", approval: true, concern: "Amazon prohibits or tightly restricts these products for third-party sellers.", regulator: "Amazon", url: "https://sellercentral.amazon.com/help/hub/reference/G200164330" },
 ];
 export const SELLER_CENTRAL = "https://sellercentral.amazon.com/help/hub/reference/G200333160";
 export const rulesFor = (text: string) => RULES.filter((r) => r.re.test(text));
