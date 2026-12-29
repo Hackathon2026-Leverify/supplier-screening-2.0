@@ -10,7 +10,7 @@ import { answer, plan, TOOLS } from "@/lib/assistant";
 import { createBackup, parseBackup, restoreBackup } from "@/lib/backup";
 import { tables, toPdf } from "@/lib/export";
 import { matchSupplier } from "@/lib/match-store";
-import { dashboard, distinct, listMatches, listSuppliers, listWanted, supplierDetail, userList } from "@/lib/queries";
+import { adderList, dashboard, distinct, listMatches, listSuppliers, listWanted, supplierDetail, userList } from "@/lib/queries";
 import { GET as exportGet } from "@/app/api/export/[type]/route";
 import { GET as jobGet } from "@/app/api/jobs/[id]/route";
 import { GET as backupGet } from "@/app/api/backup/route";
@@ -118,5 +118,18 @@ describe("private workspaces", () => {
   });
   it("fails instead of guessing when a query forgets the workspace", async () => {
     for (const f of [() => listSuppliers(undefined as any, {}), () => dashboard(undefined as any), () => supplierDetail(undefined as any, id.team.supplier), () => tables(undefined as any, "research", {}), () => toPdf(undefined as any, "supplier", { id: id.team.supplier }), () => TOOLS.risk_overview.run({}, undefined as any)]) await expect((async () => f())()).rejects.toThrow(/workspace is required/);
+  });
+});
+describe("who added a supplier", () => {
+  it("lists and downloads only that person's suppliers", async () => {
+    await query("truncate suppliers cascade"); await query("delete from users where email in ('h@x.com','r@x.com','o@x.com')"); const who: Record<string, string> = {};
+    for (const [n, e, r] of [["Hana", "h", "researcher"], ["Rafi", "r", "manager"], ["Omar", "o", "user"]]) who[n] = (await one("insert into users(name,email,password_hash,role) values($1,$2,'h',$3) returning id", [n, `${e}@x.com`, r]))!.id;
+    const add = (name: string, by: string, ws: string | null = null) => query("insert into suppliers(name,created_by,workspace) values($1,$2,$3)", [name, who[by], ws]);
+    for (let i = 0; i < 30; i++) await add(`Hana Supplier ${i}`, "Hana"); await add("Rafi Supplier", "Rafi"); await add("Omar Supplier", "Omar", who.Omar);
+    expect((await listSuppliers(null, { added: who.Hana })).total).toBe(30); expect((await listSuppliers(null, { added: who.Omar })).total).toBe(0); expect((await listSuppliers(null, {})).total).toBe(31);
+    await query("update users set active=false where id=$1", [who.Rafi]); expect((await adderList()).map((x) => [x.name, x.n])).toEqual([["Hana", 30], ["Rafi", 1]]);
+    await as("boss"); const get = (q: string) => exportGet(new Request(`http://x/a?format=csv${q}`), { params: Promise.resolve({ type: "suppliers" }) });
+    const r = await get(`&added=${who.Hana}`), rows = (await r.text()).trim().split("\r\n"); expect(rows.length).toBe(31); expect(rows[0]).toContain("Added by,Date added"); expect(rows.slice(1).every((x) => x.startsWith("Hana Supplier") && x.includes(",Hana,"))).toBe(true); expect(r.headers.get("content-disposition")).toContain("suppliers-Hana-");
+    expect((await (await get("")).text()).trim().split("\r\n").length).toBe(32);
   });
 });

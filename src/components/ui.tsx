@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { FilterForm } from "./filter-form";
 import { AlertTriangle, Ban, CheckCircle2, CircleDashed, CircleHelp, Clock, MinusCircle, ShieldCheck, XCircle } from "lucide-react";
 import { cn, safeHref } from "@/lib/cn";
 
@@ -35,7 +36,7 @@ export function Pager({ page, pages, total, params, path }: { page: number; page
   return <nav aria-label="Pages" className="flex items-center justify-between gap-3 border-t border-line px-4 py-3 text-sm text-muted"><span className="num">{total.toLocaleString("en-US")} result{total === 1 ? "" : "s"}</span>{pages > 1 && <span className="flex items-center gap-2">{page > 1 && <Link className={btn("ghost", "py-1")} href={to(page - 1)}>Previous</Link>}<span className="num">Page {page} of {pages}</span>{page < pages && <Link className={btn("ghost", "py-1")} href={to(page + 1)}>Next</Link>}</span>}</nav>;
 }
 /** Filters submit as a plain GET form, so every view can be shared as a link. */
-export const Filters = ({ children, path, hidden }: { children: React.ReactNode; path: string; hidden?: Record<string, string> }) => <form action={path} className="flex flex-wrap items-end gap-2 border-b border-line p-4">{hidden && Object.entries(hidden).map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}{children}<button className={btn("ghost")}>Apply</button><Link href={hidden ? `${path}?${new URLSearchParams(hidden)}` : path} className={btn("plain")}>Clear</Link></form>;
+export const Filters = ({ children, path, hidden }: { children: React.ReactNode; path: string; hidden?: Record<string, string> }) => <FilterForm path={path}>{hidden && Object.entries(hidden).map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}{children}<button className={btn("ghost")}>Apply</button><Link href={hidden ? `${path}?${new URLSearchParams(hidden)}` : path} className={btn("plain")}>Clear</Link></FilterForm>;
 export const Pick = ({ name, label, value, options }: { name: string; label: string; value?: string; options: (string | [string, string])[] }) => <select name={name} aria-label={label} defaultValue={value ?? ""} key={value ?? ""} className="field w-auto max-w-52 py-1.5 text-sm"><option value="">{label}</option>{options.map((o) => { const [v, l] = Array.isArray(o) ? o : [o, o]; return <option key={v} value={v}>{l}</option>; })}</select>;
 export const Search = ({ value, label }: { value?: string; label: string }) => <input type="search" name="q" key={value ?? ""} defaultValue={value} placeholder={label} aria-label={label} className="field w-full py-1.5 text-sm sm:w-60" />;
 
