@@ -18,8 +18,8 @@ import { saveBrands, screeningTasks } from "@/lib/screening";
 import { validationTasks } from "@/lib/validation";
 import { kick, type Task } from "@/lib/jobs";
 import { CHECKS, CHECK_STATUSES, validationVerdict } from "@/lib/checks";
-import { getSettings, saveSettings, SECRETS, setSecret, type SecretName } from "@/lib/settings";
-import { getProvider } from "@/lib/ai";
+import { getSecret, getSettings, saveSettings, SECRETS, setSecret, type SecretName } from "@/lib/settings";
+import { getLinks, QuotaUsed, RetryLater } from "@/lib/ai";
 import { webSearch } from "@/lib/search";
 
 export type Result<T = unknown> = { ok: true; data?: T } | { ok: false; error: string; duplicate?: { id: string; date: string | null } };
@@ -310,13 +310,17 @@ export const reviewSignUp = async (uid: string, role: Role | null) => guard("man
 /* Settings */
 export const updateSettings = async (form: Record<string, unknown>) => guard("settings", async (u) => {
   const num = (min: number, max: number) => z.coerce.number().min(min).max(max);
-  const s = z.object({ aiBaseUrl: z.url({ protocol: /^https$/ }), aiModel: text().min(1), aiBackupModel: text(), aiInputPrice: num(0, 1000), aiOutputPrice: num(0, 1000), goThreshold: num(1, 100), conditionalThreshold: num(0, 99), maxPages: num(1, 40), cacheDays: num(0, 90), strategy: text(2000) }).parse(form);
+  const s = z.object({ aiBaseUrl: z.url({ protocol: /^https$/ }), aiModel: text().min(1), aiBackupModel: text(), geminiModel: text().min(1), aiInputPrice: num(0, 1000), aiOutputPrice: num(0, 1000), goThreshold: num(1, 100), conditionalThreshold: num(0, 99), maxPages: num(1, 40), cacheDays: num(0, 90), strategy: text(2000) }).parse(form);
   if (s.conditionalThreshold >= s.goThreshold) throw new AppError("The CONDITIONAL minimum must be lower than the GO minimum.");
   const old = await getSettings(); await saveSettings(s, u.id); await audit({ query }, u, "settings.updated", "settings", null, "General settings", old, s);
 });
-export const saveSecret = async (name: SecretName, value: string) => guard("settings", async (u) => { if (!Object.hasOwn(SECRETS, name)) throw new AppError("Unknown setting."); await setSecret(name, text(500).parse(value) || null, u.id); await audit({ query }, u, value.trim() ? "settings.key_saved" : "settings.key_removed", "settings", null, SECRETS[name]); });
+export const saveSecret = async (name: SecretName, value: string) => guard("settings", async (u) => { if (!Object.hasOwn(SECRETS, name)) throw new AppError("Unknown setting."); const v = text(500).parse(value), other = name === "AI_API_KEY" ? "AI_API_KEY_2" : name === "AI_API_KEY_2" ? "AI_API_KEY" : null;
+  if (v && other && v === (await getSecret(other))) throw new AppError("This is the same key as the other Groq key. Use a key from a different Groq organization."); await setSecret(name, v || null, u.id); await audit({ query }, u, value.trim() ? "settings.key_saved" : "settings.key_removed", "settings", null, SECRETS[name]); });
 export const testIntegration = async (what: "ai" | "search") => guard("settings", async () => {
-  if (what === "ai") { const p = await getProvider(); if (!p) throw new AppError("No AI key is saved."); await wrap(p.complete({ messages: [{ role: "user", content: "Reply with OK" }], maxTokens: 200, operation: "connection test" })); }
-  else await wrap(webSearch(`connection test ${Date.now()}`));
+  if (what === "search") { await wrap(webSearch(`connection test ${Date.now()}`)); return "Web search works"; }
+  // Each key is tested by itself. Otherwise a working key would hide a broken one.
+  const links = (await getLinks()).filter((l) => !l.fallback?.small); if (!links.length) throw new AppError("No AI key is saved.");
+  const out = await Promise.all(links.map(async (l) => { try { await l.ai.complete({ messages: [{ role: "user", content: "Reply with OK" }], maxTokens: 200, operation: "connection test" }); return { ok: true, text: `${l.name}: working` }; } catch (e) { const limit = e instanceof RetryLater || e instanceof QuotaUsed; return { ok: limit, text: `${l.name}: ${limit ? "key accepted, but its limit is used up for now" : (e as Error).message.slice(0, 200)}` }; } }));
+  const all = out.map((x) => x.text).join(". "); if (out.some((x) => !x.ok)) throw new AppError(all); return all;
 });
 export const clearChat = async () => guard("assistant", async (u) => { await query("delete from assistant_messages where user_id=$1", [u.id]); });

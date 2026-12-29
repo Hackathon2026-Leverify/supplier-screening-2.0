@@ -4,7 +4,7 @@ import { requirePage } from "@/lib/auth";
 import { getDb, query } from "@/lib/db";
 import { getSettings, SECRETS, secretStatus, type SecretName } from "@/lib/settings";
 export const metadata = { title: "Settings" };
-const HELP: Record<SecretName, string> = { AI_API_KEY: "Reads sources and extracts brands. Create one at console.groq.com.", TAVILY_API_KEY: "Finds independent evidence. Create one at tavily.com.", SERPER_API_KEY: "Backup search provider, from serper.dev.", BRAVE_API_KEY: "Backup search provider, from Brave Search API." };
+const HELP: Record<SecretName, string> = { AI_API_KEY: "Used first. Reads sources and extracts brands. Create one at console.groq.com.", AI_API_KEY_2: "Takes over when key 1 runs out. Groq counts limits per organization, so a second key from the same organization adds nothing.", GEMINI_API_KEY: "Takes over when both Groq keys run out. Create one at aistudio.google.com. On the free plan, Google may use what it receives to improve its products.", TAVILY_API_KEY: "Finds independent evidence. Create one at tavily.com." };
 export default async function Page() {
   await requirePage("settings");
   const [s, st, db, use] = await Promise.all([getSettings(), secretStatus(), getDb(), query("select provider,operation,count(*)::int calls,count(*) filter (where not ok)::int failed,sum(input_tokens+output_tokens)::int tokens,sum(cost_usd)::float cost from api_usage where created_at>now()-interval '30 days' group by 1,2 order by 3 desc")]);

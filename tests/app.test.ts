@@ -140,3 +140,13 @@ describe("assistant", () => {
     vi.stubGlobal("fetch", async () => new Response("no", { status: 401 })); expect((await answer(u, "best supplier?")).content).toMatch(/rejected the API key/); vi.unstubAllGlobals(); delete process.env.AI_API_KEY;
   });
 });
+describe("API keys", () => {
+  it("tests each key by itself and refuses the same Groq key twice", async () => {
+    await as("admin"); good(await A.saveSecret("AI_API_KEY", "good-1")); expect(await A.saveSecret("AI_API_KEY_2", "good-1")).toMatchObject({ ok: false, error: expect.stringContaining("same key") }); good(await A.saveSecret("AI_API_KEY_2", "full-2")); good(await A.saveSecret("GEMINI_API_KEY", "good-3"));
+    const ok = () => new Response(JSON.stringify({ choices: [{ message: { content: "OK" } }] })); let gemini = ok;
+    vi.stubGlobal("fetch", async (u: string, o: any) => (u.includes("google") ? gemini() : o.headers.authorization.includes("full") ? new Response("try again in 3h0m1s", { status: 429 }) : ok()));
+    expect(good(await A.testIntegration("ai"))).toBe("Groq key 1: working. Groq key 2: key accepted, but its limit is used up for now. Gemini: working");
+    gemini = () => new Response('{"message":"Please pass a valid API key"}', { status: 400 }); expect(await A.testIntegration("ai")).toMatchObject({ ok: false, error: expect.stringMatching(/Groq key 1: working.*Gemini: The AI provider rejected the API key/) });
+    vi.unstubAllGlobals(); for (const k of ["AI_API_KEY", "AI_API_KEY_2", "GEMINI_API_KEY"] as const) good(await A.saveSecret(k, "")); expect(await A.testIntegration("ai")).toMatchObject({ ok: false, error: "No AI key is saved." }); expect(await A.saveSecret("SERPER_API_KEY" as any, "x")).toMatchObject({ ok: false });
+  });
+});

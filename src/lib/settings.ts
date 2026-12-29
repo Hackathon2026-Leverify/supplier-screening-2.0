@@ -2,19 +2,19 @@ import { J, one, query } from "./db";
 import { decrypt, encrypt } from "./crypto";
 
 export const SECRETS = {
-  AI_API_KEY: "Groq / AI provider key",
+  AI_API_KEY: "Groq key 1",
+  AI_API_KEY_2: "Groq key 2",
+  GEMINI_API_KEY: "Gemini key",
   TAVILY_API_KEY: "Tavily search key",
-  SERPER_API_KEY: "Serper search key",
-  BRAVE_API_KEY: "Brave search key",
 } as const;
 export type SecretName = keyof typeof SECRETS;
 
 export type AppSettings = {
-  aiBaseUrl: string; aiModel: string; aiBackupModel: string; aiInputPrice: number; aiOutputPrice: number;
+  aiBaseUrl: string; aiModel: string; aiBackupModel: string; geminiModel: string; aiInputPrice: number; aiOutputPrice: number;
   goThreshold: number; conditionalThreshold: number; maxPages: number; cacheDays: number; strategy: string;
 };
 export const DEFAULTS: AppSettings = {
-  aiBaseUrl: "https://api.groq.com/openai/v1", aiModel: "openai/gpt-oss-120b", aiBackupModel: "openai/gpt-oss-20b", aiInputPrice: 0.33, aiOutputPrice: 0.71,
+  aiBaseUrl: "https://api.groq.com/openai/v1", aiModel: "openai/gpt-oss-120b", aiBackupModel: "openai/gpt-oss-20b", geminiModel: "gemini-3.8-flash", aiInputPrice: 0.33, aiOutputPrice: 0.71,
   goThreshold: 70, conditionalThreshold: 40, maxPages: 12, cacheDays: 7, strategy: "",
 };
 export async function getSettings(): Promise<AppSettings> {

@@ -13,38 +13,22 @@ async function call(url: string, init: RequestInit, name: string): Promise<any> 
   return r.json();
 }
 const json = { "content-type": "application/json" };
-const providers = [
-  { name: "Tavily", secret: "TAVILY_API_KEY" as const, run: async (q: string, key: string): Promise<Hit[]> =>
-    ((await call("https://api.tavily.com/search", { method: "POST", headers: { ...json, authorization: `Bearer ${key}` }, body: JSON.stringify({ query: q, max_results: 8, search_depth: "basic" }) }, "Tavily")).results ?? [])
-      .map((r: any) => ({ url: r.url, title: r.title ?? "", snippet: String(r.content ?? "") })) },
-  { name: "Serper", secret: "SERPER_API_KEY" as const, run: async (q: string, key: string): Promise<Hit[]> =>
-    ((await call("https://google.serper.dev/search", { method: "POST", headers: { ...json, "x-api-key": key }, body: JSON.stringify({ q, num: 8 }) }, "Serper")).organic ?? [])
-      .map((r: any) => ({ url: r.link, title: r.title ?? "", snippet: r.snippet ?? "" })) },
-  { name: "Brave", secret: "BRAVE_API_KEY" as const, run: async (q: string, key: string): Promise<Hit[]> =>
-    ((await call(`https://api.search.brave.com/res/v1/web/search?count=8&q=${encodeURIComponent(q)}`, { headers: { accept: "application/json", "x-subscription-token": key } }, "Brave")).web?.results ?? [])
-      .map((r: any) => ({ url: r.url, title: r.title ?? "", snippet: String(r.description ?? "").replace(/<[^>]+>/g, "") })) },
-];
+async function tavily(q: string, key: string): Promise<Hit[]> {
+  const r = await call("https://api.tavily.com/search", { method: "POST", headers: { ...json, authorization: `Bearer ${key}` }, body: JSON.stringify({ query: q, max_results: 8, search_depth: "basic" }) }, "Tavily");
+  return (r.results ?? []).map((x: any) => ({ url: x.url, title: x.title ?? "", snippet: String(x.content ?? "") }));
+}
 export async function webSearch(q: string): Promise<Hit[]> {
   const { cacheDays } = await getSettings();
   const k = q.toLowerCase().trim();
   const hit = await one<{ results: Hit[] }>("select results from search_cache where key=$1 and created_at > now() - make_interval(days=>$2)", [k, cacheDays]);
   if (hit) return hit.results;
-  let last: Error | null = null;
-  for (const p of providers) {
-    const key = await getSecret(p.secret);
-    if (!key) continue;
-    try {
-      const res = (await p.run(q, key)).filter((h) => /^https?:\/\//.test(h.url)).map((h) => ({ ...h, snippet: h.snippet.slice(0, 1200) }));
-      await query("insert into search_cache(key,results) values($1,$2::jsonb) on conflict(key) do update set results=excluded.results,created_at=now()", [k, J(res)]);
-      return res;
-    } catch (e) { last = e as Error; if (!(e instanceof Unavailable)) throw e; }
-  }
-  throw last ?? new Unavailable("No web search key is configured. Independent evidence was not collected.");
+  const key = await getSecret("TAVILY_API_KEY");
+  if (!key) throw new Unavailable("No web search key is configured. Independent evidence was not collected.");
+  const res = (await tavily(q, key)).filter((h) => /^https?:\/\//.test(h.url)).map((h) => ({ ...h, snippet: h.snippet.slice(0, 1200) }));
+  await query("insert into search_cache(key,results) values($1,$2::jsonb) on conflict(key) do update set results=excluded.results,created_at=now()", [k, J(res)]);
+  return res;
 }
-export async function hasSearch() {
-  for (const p of providers) if (await getSecret(p.secret)) return true;
-  return false;
-}
+export const hasSearch = async () => !!(await getSecret("TAVILY_API_KEY"));
 export type Registry = { name: string; status: string; country: string; address: string; created: string | null; lei: string; url: string };
 export async function gleifLookup(name: string): Promise<Registry[]> {
   const r = await fetch(`https://api.gleif.org/api/v1/lei-records?filter[entity.legalName]=${encodeURIComponent(name)}&page[size]=5`, { signal: AbortSignal.timeout(20000), headers: { accept: "application/vnd.api+json", "user-agent": USER_AGENT } });
