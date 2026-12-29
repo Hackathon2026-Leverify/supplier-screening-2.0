@@ -51,11 +51,15 @@ export function verifyQuote(q: string | null, sources: Pick<Source, "content" | 
   return s ? { quote: q.slice(0, 300), url: s.url } : null;
 }
 const AUTH = /[^.\n]{0,120}\b(authori[sz]ed|official|exclusive|appointed)\s+(\w+\s+){0,3}(distributor|distribution|dealer|reseller|wholesaler|partner)s?\b[^.\n]{0,120}/gi;
+/** Finding these sentences is slow, so it is done once per set of pages and not again for every brand. */
+const claims = new WeakMap<object, { text: string; url: string }[]>();
 export function claimFor(brand: string, sources: Pick<Source, "content" | "url">[]): { auth: Evidence; us: Evidence } {
-  for (const s of sources) for (const m of s.content.matchAll(AUTH)) {
-    if (snippetsAround(brand, m[0], 1).length) {
-      const e = { quote: m[0].trim(), url: s.url };
-      return { auth: e, us: /\b(united states|u\.?s\.?a?\b|north america|nationwide)/i.test(m[0]) ? e : null };
+  let found = claims.get(sources);
+  if (!found) claims.set(sources, (found = sources.flatMap((s) => [...s.content.matchAll(AUTH)].map((m) => ({ text: m[0], url: s.url })))));
+  for (const { text, url } of found) {
+    if (snippetsAround(brand, text, 1).length) {
+      const e = { quote: text.trim(), url };
+      return { auth: e, us: /\b(united states|u\.?s\.?a?\b|north america|nationwide)/i.test(text) ? e : null };
     }
   }
   return { auth: null, us: null };

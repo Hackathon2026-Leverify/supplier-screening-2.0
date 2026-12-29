@@ -64,3 +64,13 @@ describe("one by one", () => {
     broken = false; good(await A.resumeBulk(b)); for (let j; (j = await claim()); ) await runJob(j, h, Infinity); expect(order).toEqual(["Beta", "Alpha", "Gamma"]); expect(await bulkDetail(b)).toMatchObject({ completed: 3, open: 0 }); expect(await A.resumeBulk(b)).toMatchObject({ ok: false });
   });
 });
+it("gives up a step that is cut off again and again, so the list moves on", async () => {
+  const b = good(await A.startBulk(upload(LIST))).id; await query("update research_jobs set tasks=$1::jsonb", [J([task("x", "S", "Heavy step", undefined, true)])]); const ran: string[] = [];
+  const cut = () => query("update research_jobs set lease_until=now()-interval '1 second',tasks=jsonb_set(tasks,'{0,status}','\"running\"') where status='RUNNING'");
+  for (let i = 0; i < 4; i++) { const j = (await claim())!; expect((await one("select name from suppliers where id=$1", [j.supplier_id]))!.name).toBe("Alpha"); let stop!: () => void; const started = new Promise<void>((r) => { stop = r; });
+    // A handler that never returns stands for a server that is stopped in the middle of the step.
+    void runJob(j, { x: () => { stop(); return new Promise(() => {}); } }, Infinity); await started; await cut(); }
+  await runJob((await claim())!, { x: async () => { ran.push("Alpha"); } }, Infinity); expect(ran).toEqual([]); expect((await bulkDetail(b))!.rows[0]).toMatchObject({ status: "FAILED", error: expect.stringContaining("cut off") });
+  for (let j; (j = await claim()); ) await runJob(j, { x: async () => { ran.push("ok"); } }, Infinity); expect(ran).toEqual(["ok", "ok"]);
+  good(await A.resumeBulk(b)); await runJob((await claim())!, { x: async () => { ran.push("again"); } }, Infinity); expect(ran.at(-1)).toBe("again"); expect(await bulkDetail(b)).toMatchObject({ completed: 3, open: 0 });
+});

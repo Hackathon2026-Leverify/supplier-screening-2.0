@@ -3,7 +3,7 @@ import { isServerless, J, one, query } from "./db";
 import { QuotaUsed, RetryLater, Unavailable } from "./ai";
 
 export type TaskStatus = "pending" | "running" | "done" | "failed" | "skipped";
-export type Task = { id: string; type: string; stage: string; label: string; status: TaskStatus; input?: any; attempts: number; waits: number; critical?: boolean; error?: string };
+export type Task = { id: string; type: string; stage: string; label: string; status: TaskStatus; input?: any; attempts: number; waits: number; crashes?: number; critical?: boolean; error?: string };
 export type Job = { id: string; kind: "screening" | "validation"; supplier_id: string; status: string; tasks: Task[]; state: any; limitations: string[]; error: string | null; created_by: string | null; lease_token: string; bulk_id?: string | null };
 export type Ctx = { job: Job; state: any; add: (...t: Task[]) => void; limit: (m: string) => void };
 export type Handler = (ctx: Ctx, input: any) => Promise<void>;
@@ -12,6 +12,8 @@ export const task = (type: string, stage: string, label: string, input?: any, cr
 const LEASE = 120;
 /** A scan from a bulk upload waits until every earlier scan of that upload has ended. */
 const TURN = "(j.bulk_id is null or not exists(select 1 from research_jobs p where p.bulk_id=j.bulk_id and p.bulk_position<j.bulk_position and p.status in ('QUEUED','RUNNING')))";
+/** A step that was cut off this many times is given up, so that it cannot block the queue forever. */
+const MAX_CRASHES = 4;
 export { isServerless };
 
 async function save(job: Job, extra = "", params: unknown[] = []) {
@@ -30,6 +32,14 @@ export async function runJob(job: Job, handlers: Record<string, Handler>, deadli
     const t = job.tasks.find((x) => x.status === "running") ?? job.tasks.find((x) => x.status === "pending");
     if (!t) { await save(job, ",status='COMPLETED',finished_at=now()"); return; }
     if (Date.now() > deadline) { await save(job, " "); return; }
+    if (t.status === "running") t.crashes = (t.crashes ?? 0) + 1;
+    if ((t.crashes ?? 0) >= MAX_CRASHES) {
+      t.status = "failed"; t.error = "This step was cut off several times before it could finish.";
+      if (t.critical) { await save(job, ",status='FAILED',error=$6,finished_at=now()", [`${t.label}: ${t.error}`]); return; }
+      job.limitations.push(`${t.label} did not finish: ${t.error}`);
+      if (!(await save(job))) return;
+      continue;
+    }
     t.status = "running";
     if (!(await save(job))) return;
     const add: Task[] = [];

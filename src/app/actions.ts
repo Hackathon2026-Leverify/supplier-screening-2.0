@@ -169,7 +169,7 @@ export const cancelJob = async (jobId: string) => guard("research", async (u) =>
 export const resumeJob = async (jobId: string) => guard("research", async (u) => {
   const j = must(await one("select * from research_jobs where id=$1 and status in ('FAILED','CANCELLED') and supplier_id in (select id from suppliers where workspace is not distinct from $2::uuid)", [id.parse(jobId), workspaceOf(u)]), "A stopped job");
   await rateLimit(`scan:${u.id}`, 60, 3600); await dailyScans(u);
-  const tasks = (j.tasks as Task[]).map((t) => (t.status === "failed" || t.status === "running" ? { ...t, status: "pending", attempts: 0, waits: 0, error: undefined } : t));
+  const tasks = (j.tasks as Task[]).map((t) => (t.status === "failed" || t.status === "running" ? { ...t, status: "pending", attempts: 0, waits: 0, crashes: 0, error: undefined } : t));
   try { await query("update research_jobs set status='QUEUED',tasks=$2::jsonb,error=null,finished_at=null,run_after=now(),lease_until=null where id=$1", [j.id, J(tasks)]); } catch { throw new AppError("Another scan of this supplier is already running."); }
   await audit({ query }, u, `${j.kind}.resumed`, "supplier", j.supplier_id, null); kick(true);
 });
@@ -219,7 +219,7 @@ export const cancelBulk = async (bulkId: string) => guard("bulkScreen", async (u
 });
 export const resumeBulk = async (bulkId: string) => guard("bulkScreen", async (u) => {
   const r = await query(`update research_jobs j set status='QUEUED',error=null,finished_at=null,run_after=now(),lease_until=null,
-    tasks=(select jsonb_agg(case when t->>'status' in ('failed','running') then (t-'error')||'{"status":"pending","attempts":0,"waits":0}'::jsonb else t end order by n) from jsonb_array_elements(j.tasks) with ordinality x(t,n))
+    tasks=(select jsonb_agg(case when t->>'status' in ('failed','running') then (t-'error')||'{"status":"pending","attempts":0,"waits":0,"crashes":0}'::jsonb else t end order by n) from jsonb_array_elements(j.tasks) with ordinality x(t,n))
     where j.bulk_id=$1 and j.status in ('FAILED','CANCELLED') and not exists(select 1 from research_jobs o where o.supplier_id=j.supplier_id and o.kind=j.kind and o.status in ('QUEUED','RUNNING')) returning id`, [id.parse(bulkId)]);
   if (!r.length) throw new AppError("There is nothing left to continue.");
   await query("update bulk_uploads set seen_at=null where id=$1", [bulkId]);
