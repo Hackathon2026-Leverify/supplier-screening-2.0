@@ -103,8 +103,11 @@ export function scoreBrand(i: BrandInput, t: Pick<AppSettings, "goThreshold" | "
   const authorized = !!(f.authorizationEvidence || f.usRightsEvidence);
   const fit = categoryFit(catText || null, i.supplierCountry, f), listed = !!cc && EMBARGOED.has(cc) || f.voltage === "220-240V" || banned;
   const blockers = [!listed && fit.status === "BLOCKED" && "it is not suitable for Amazon US from this country",cc && EMBARGOED.has(cc) && "the supplier country is embargoed", f.voltage === "220-240V" && "the products are 220–240V only", banned && "Amazon prohibits or tightly restricts this category", f.riskEvidence && "a counterfeit or IP warning was found"].filter(Boolean) as string[];
+  // The category decides for non-US suppliers: a wishlist brand whose category can be sourced there stays open.
+  const open = !!firm && !!cc && !us && !HIGH_RISK.has(cc) && ["CHECK", "SELLABLE"].includes(fit.status);
   let verdict: Verdict, explanation: string;
   if (blockers.length) { verdict = "NO-GO"; explanation = `Scored ${total}/100, but ${blockers.join(" and ")}.${!listed && fit.status === "BLOCKED" ? ` ${fit.reason}` : ""}`; }
+  else if (total < t.conditionalThreshold && open) { verdict = "CONDITIONAL"; explanation = `Scored ${total}/100, which is low, but it is on your wishlist and its category can be sourced from ${from}.`; }
   else if (total < t.conditionalThreshold) { verdict = "NO-GO"; explanation = `Scored ${total}/100, below the ${t.conditionalThreshold}-point minimum. This reflects low fit or missing evidence, not proof of a problem.`; }
   else if (total >= t.goThreshold && authorized) { verdict = "GO"; explanation = `Scored ${total}/100, with authorization claimed by the supplier. Confirm it with the brand before ordering.`; }
   else { verdict = "CONDITIONAL"; explanation = total >= t.goThreshold ? `Scored ${total}/100, but held at CONDITIONAL because no brand authorization evidence was found.` : `Scored ${total}/100. Resolve the open points before ordering.`; }

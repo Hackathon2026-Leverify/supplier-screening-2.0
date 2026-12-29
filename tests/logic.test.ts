@@ -225,3 +225,25 @@ describe("supplier country and US selling notes", () => {
     expect(details.unverified.length).toBe(2); expect(withUsSelling({ ...o, country: null }).details).toBe(details);
   });
 });
+import { brandCategory, wishlistSplit } from "@/lib/usfit";
+describe("category rules for non-US suppliers", () => {
+  const st = (c: string, country = "Hungary", el = "yes") => categoryFit(c, country, { electrical: el as any }).status;
+  const wish = { matchType: "EXACT", confidence: 100, priority: "Low" as const };
+  it("blocks networking and mains goods, and leaves sourceable categories open", () => {
+    for (const c of ["Networking Equipment", "Network Equipment", "Computer Networking", "Routers", "Networking", "Wi-Fi Access Points", "IP Phones", "Home Appliances", "Power Tools", "Vacuum Cleaners", "Treadmills", "Electric Grills", "Outdoor Lighting", "Gaming Consoles", "Energy Storage", "Security Cameras", "Lighting & Displays"]) expect(st(c), c).toBe("BLOCKED");
+    for (const c of ["Toys", "Board Games", "Model Kits", "Memory", "CPU", "Hard Drives", "Solid State Drives", "Motherboards", "Graphics Cards", "Graphics Processors", "Network Attached Storage", "PC Components", "Sports & Outdoors", "Sports Equipment", "Camping", "Flashlights", "Batteries", "Drones", "Digital Cameras"]) expect(st(c), c).toBe("CHECK");
+    expect(st("Networking", "Taiwan", "unknown")).toBe("BLOCKED"); expect(st("Networking", "Canada")).toBe("CHECK"); expect(st("Networking", "United States")).not.toBe("BLOCKED"); expect(st("Network Cabling")).toBe("SELLABLE");
+  });
+  it("lets the category decide for wishlist brands", () => {
+    const b = (category: string, w: any = wish) => scoreBrand(input({ supplierCountry: "Poland", credibility: 1, wantedCategories: [], wish: w, facts: { ...emptyFacts(), category, electrical: "yes", classifiedBy: "ai" } }), T).verdict;
+    expect(b("Networking Equipment", { ...wish, priority: "High" })).toBe("NO-GO"); expect(b("Memory")).toBe("CONDITIONAL"); expect(b("Toys")).toBe("CONDITIONAL"); expect(b("Memory", null)).toBe("NO-GO");
+  });
+  it("knows single-line brands when the AI category is missing, vague or repeats the name", () => {
+    expect(brandCategory("MikroTik", null)).toBe("Networking Equipment"); expect(brandCategory("Ubiquiti Networks", "Computer Hardware")).toBe("Networking Equipment"); expect(brandCategory("AMD", "AMD")).toBe("Processors"); expect(brandCategory("Kingston", "Network Equipment")).toBe("Memory"); expect(brandCategory("Seagate", "Network Attached Storage")).toBe("Network Attached Storage"); expect(brandCategory("APC", "Network Equipment")).toBe("Network Equipment"); expect(brandCategory("Crucial", "Memory Modules")).toBe("Memory Modules"); expect(brandCategory("Lenovo", "Lenovo")).toBeNull(); expect(brandCategory("Asus", "Computers")).toBe("Computers");
+  });
+  it("lists wishlist brands that can be bought even when the supplier is NO-GO", () => {
+    const x = (name: string, category: string | null, firm = true, verdict = "CONDITIONAL") => ({ name, firm, verdict, facts: { ...emptyFacts(), category, electrical: "yes" as const } });
+    const s = wishlistSplit([x("Intel", "CPU"), x("MikroTik", "Routers", true, "NO-GO"), x("Dyson", "Vacuum Cleaners", true, "NO-GO"), x("Other", "Memory", false), { ...x("Italy", null), facts: emptyFacts() }], "Hungary")!;
+    expect(s.buyable.map((b) => b.name)).toEqual(["Intel"]); expect(s.avoid).toEqual(["MikroTik", "Dyson"]); expect(wishlistSplit([x("Intel", "CPU")], "United States")).toBeNull(); expect(wishlistSplit([], null)).toBeNull();
+  });
+});

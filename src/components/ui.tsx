@@ -14,6 +14,8 @@ const STATUS: Record<string, [keyof typeof TONE, any, string?]> = {
   High: ["info", null], Medium: ["mute", null], Low: ["mute", null], Active: ["info", null], Sourced: ["good", null], Paused: ["mute", null],
   EXACT: ["good", null, "Exact"], ALTERNATIVE_NAME: ["info", null, "Alternative name"], SPELLING_VARIATION: ["warn", null, "Spelling variation"], POSSIBLE_FALSE_MATCH: ["mute", null, "Possible false match"],
 };
+/** Shown beside a supplier verdict, so usable wishlist brands are not hidden behind a NO-GO. */
+export const BuyNote = ({ n }: { n: number }) => (n > 0 ? <span className="mt-1 block whitespace-nowrap text-[13px] text-good">{n} wishlist {n === 1 ? "brand" : "brands"} possible</span> : null);
 export function Status({ v, big }: { v: string | null | undefined; big?: boolean }) {
   if (!v) return <span className="text-sm text-muted">–</span>;
   const [tone, Icon, label] = STATUS[v] ?? ["mute", null];

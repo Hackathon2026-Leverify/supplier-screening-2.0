@@ -10,14 +10,36 @@ export type SupplierFit = { status: FitStatus | "PARTIAL"; summary: string; basi
 type Facts = Partial<Pick<BrandFacts, "electrical" | "voltage" | "voltageEvidence" | "usMarketEvidence" | "usVariantEvidence">>;
 
 const MEDICINE = /\b(otc|medicines?|medication|pharma\w*)\b/i, PESTICIDE = /pesticid|insecticid|herbicid|rodenticid|fungicid|flea|tick treatment|disinfect|pest control/i;
-const COMPUTER = /\b(memory|ram|ssds?|hard (drives?|disks?)|data storage|processors?|cpus?|motherboards?|graphics? cards?|gpus?|computers?|pcs?|laptops?|notebooks?|servers?|peripherals?|displays?|monitors?|printers?|software)\b/i;
+const COMPUTER = /\b(memory|ram|ssds?|hard (drives?|disks?)|data storage|processors?|cpus?|motherboards?|graphics? (cards?|processors?)|gpus?|solid[- ]state|flash memory|cooling solutions?|pc cooling|computers?|pcs?|laptops?|notebooks?|servers?|peripherals?|displays?|monitors?|printers?|software)\b/i;
 /** "Storage" alone means drives here, unless other words show that it is household or energy storage. */
 const DRIVES = /\b(storage|flash drives?|usb (drives?|sticks?)|memory cards?|nas)\b/i, OTHER_STORAGE = /food|home|kitchen|household|contain|box|garage|furniture|heat|water|energy|batter|power/i;
-const PASSIVE = /fib(er|re)|\boptics?\b|patch (cable|cord|panel)|coax|\bracks?\b|network cables?|\bcables? (coax|metal)/i;
+const PASSIVE = /fib(er|re)|network cabling|\boptics?\b|patch (cable|cord|panel)|coax|\bracks?\b|network cables?|\bcables? (coax|metal)/i;
 const RADIO = /\b(wireless|routers?|wi-?fi|access points?|network(ing)?( (equipment|hardware|devices?|gear|products?|switches))?|lan\b.*\bactive)\b/i;
+const NETWORK = /\b(network(ing)?|routers?|wi-?fi|access points?|mikrotik|ubiquiti)\b/i;
+const TOYS = /\b(toys?|(board|card|trading card|tabletop) games?|games|puzzles?|miniatures?|model (kits?|trains?|cars?)|collectibles?|trading cards?|dolls?|plush)\b/i;
+const SPORTS = /\b(sports?|sporting|outdoors?|camping|hiking|fishing|cycling|golf|yoga|climbing|swimming|skiing|tennis|racke?ts?|binoculars?|flashlights?)\b/i;
+/** Powered versions of otherwise harmless goods, such as treadmills and games consoles. */
+const POWERED = /electric|e-?bikes?|treadmill|heater|grill|console|video|machine|television|\btvs?\b/i;
+/** Goods that run on their own battery and are charged by USB or a replaceable charger. */
+const BATTERY = /\b(batter(y|ies)|drones?|cameras?|camera lenses|lenses)\b/i, BIG_BATTERY = /storage|solar|power station|inverter|security|cctv|ptz|\bip\b|surveillance|refrigerat/i;
 const LOW_VOLTAGE = /automotive|vehicle|\bcars?\b|bicycle|\bbike|marine|battery[- ]operated|non-?electric/i;
 const MAINS = /\b(electrical|electric|appliances?|power tools?|lighting|lamps?|light bulbs?|leds?|heaters?|sockets?|plugs?|switchgear|circuit breakers?|control devices?|industrial (control|automation)\w*|automation|transformers?|power suppl(y|ies)|vacuum cleaners?|kettles?|air condition\w*|hair ?dryers?|chargers?|extension leads?)\b/i;
 const ELECTRONIC = /electronic|audio|bluetooth|phone|camera|headphone|smart home|television|\btvs?\b/i;
+
+const line = (category: string, names: string) => names.split(",").map((n) => [n, category] as const);
+/** What well-known single-line brands make. Used when the AI gives no category, a vague one, or just repeats the brand name. */
+const KNOWN = new Map<string, string>([
+  ...line("Networking Equipment", "ubiquiti,ubiquitinetworks,unifi,mikrotik,netgear,dlink,tplink,linksys,zyxel,tenda,ruckus,arubanetworks,meraki,ciscomeraki,cambiumnetworks,cradlepoint,draytek,peplink,teltonika,junipernetworks,engenius"),
+  ...line("Memory", "crucial,kingston,gskill,teamgroup,adata"), ...line("Hard Drives", "seagate,westerndigital,wd,sandisk,lexar"),
+  ...line("Processors", "amd,intel"), ...line("Graphics Cards", "nvidia,powercolor,sapphire,zotac"), ...line("Computer Components", "corsair,coolermaster,lianli,noctua,nzxt"),
+]);
+const VAGUE = /^(cooling|(consumer )?electronics?|electronic (components?|devices?)|(tech|computer|it) (accessories|hardware|equipment|products?)|computers?|hardware|telecommunications?|connectivity( accessories)?)$/i;
+export function brandCategory(brand: string, category: string | null): string | null {
+  const key = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, ""), k = key(brand), repeats = !!category && key(category) === k;
+  // The AI may label everything at a networking distributor as networking, including its memory and drives.
+  const mislabelled = !!category && NETWORK.test(category) && !DRIVES.test(category);
+  return !category || repeats || mislabelled || VAGUE.test(category.trim()) ? KNOWN.get(k) ?? (repeats ? null : category) : category;
+}
 
 export function categoryFit(category: string | null, country: string | null, f: Facts = {}): Fit {
   const cc = countryCode(country), us = cc === "US", t = category ?? "", from = inText(country), v220 = !!cc && REGION_220.has(cc);
@@ -29,8 +51,14 @@ export function categoryFit(category: string | null, country: string | null, f: 
   if (cc && MEDICINE.test(t)) return { status: "BLOCKED", reason: "Medicines made for another market are generally unapproved drugs in the US.", url: "https://www.fda.gov/drugs" };
   if (cc && PESTICIDE.test(t)) return { status: "BLOCKED", reason: "Pesticides need their own US EPA registration and label. Versions for other markets do not have it.", url: "https://www.epa.gov/pesticide-registration" };
   const usVersion = f.usVariantEvidence ?? f.usMarketEvidence, volts = (f.voltage === "110-120V" || f.voltage === "dual") && f.voltageEvidence;
-  if (COMPUTER.test(t) || (DRIVES.test(t) && !OTHER_STORAGE.test(t))) return { status: "CHECK", reason: "Mains voltage is usually not a barrier for computer goods, but check the power cord, regional warranty or licence, and FCC marking.", url: "https://www.fcc.gov/oet/ea" };
+  const net = NETWORK.test(t) && !PASSIVE.test(t) && !(DRIVES.test(t) && !OTHER_STORAGE.test(t));
+  if (net && !usVersion && cc && !["CA", "MX"].includes(cc)) return { status: "BLOCKED", reason: `Networking devices sold in ${from} normally have a non-US plug and local radio settings. US sale needs FCC-authorized US versions, and none were found. This applies to wishlist brands too.`, url: "https://www.fcc.gov/oet/ea" };
+  if (!net && COMPUTER.test(t) && !/lighting|lamps?\b|projector|appliance/i.test(t) || (DRIVES.test(t) && !OTHER_STORAGE.test(t))) return { status: "CHECK", reason: "Mains voltage is usually not a barrier for computer goods, but check the power cord, regional warranty or licence, and FCC marking.", url: "https://www.fcc.gov/oet/ea" };
   if (PASSIVE.test(t)) return { status: "SELLABLE", reason: "Passive network goods have no mains plug or voltage barrier. Duties still apply." };
+  const own = !MAINS.test(t) && !POWERED.test(t);
+  if (own && TOYS.test(t)) return { status: "CHECK", reason: "Toys and games can be sourced outside the US. Get a Children's Product Certificate if they are for children, and check English packaging and Amazon's toy approval.", url: "https://www.cpsc.gov/Business--Manufacturing/Business-Education/Toy-Safety" };
+  if (own && SPORTS.test(t)) return { status: "CHECK", reason: "Sports and outdoor goods can usually be sourced outside the US. Check sizes and units, labels, and the charger on anything powered.", url: "https://hts.usitc.gov/" };
+  if (own && BATTERY.test(t) && !BIG_BATTERY.test(t)) return { status: "CHECK", reason: "These do not depend on mains voltage. Check the charger plug, FCC approval, battery shipping rules and US warranty for each model.", url: "https://www.fcc.gov/oet/ea" };
   if (RADIO.test(t)) return usVersion ? { status: "CHECK", reason: "A source mentions US versions. Confirm the FCC ID and US plug for each model.", url: "https://www.fcc.gov/oet/ea" }
     : v220 ? { status: "BLOCKED", reason: `Network and radio devices sold in ${from} normally have a non-US plug and local radio settings. US sale needs FCC-authorized US versions, and none were found.`, url: "https://www.fcc.gov/oet/ea" }
     : { status: "CHECK", reason: "Confirm FCC authorization and the US version of each model.", url: "https://www.fcc.gov/oet/ea" };
@@ -63,6 +91,14 @@ export function usSelling(category: string | null, country: string | null, f: Fa
     f.usRightsEvidence ? "US rights: the supplier claims US rights for this brand. Confirm that with the brand." : `US rights: a distributor in ${from} is often allowed to sell only in its own region. Ask the brand for written permission to sell in the US, or Amazon may remove your listing.`,
     `Import: you would import from ${from}, so add duty, freight and customs documents to the cost.`,
   ].filter(Boolean) as string[] };
+}
+
+export type Buyable = { name: string; category: string; note: string };
+/** Wishlist brands at a non-US supplier, split by whether their category can be sourced from there. */
+export function wishlistSplit(brands: { name: string; facts: Facts & { category: string | null }; firm: boolean; verdict: string }[], country: string | null): { buyable: Buyable[]; avoid: string[] } | null {
+  const cc = countryCode(country); if (!cc || cc === "US") return null;
+  const wished = brands.filter((b) => b.firm).map((b) => ({ b, fit: categoryFit(b.facts.category, country, b.facts) }));
+  return { buyable: wished.filter((x) => ["CHECK", "SELLABLE"].includes(x.fit.status) && x.b.verdict !== "NO-GO").map((x) => ({ name: x.b.name, category: x.b.facts.category!, note: x.fit.reason })), avoid: wished.filter((x) => x.fit.status === "BLOCKED").map((x) => x.b.name) };
 }
 
 const ORDER: FitStatus[] = ["BLOCKED", "CHECK", "SELLABLE", "UNKNOWN"];

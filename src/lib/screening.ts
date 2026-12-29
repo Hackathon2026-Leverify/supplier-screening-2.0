@@ -8,7 +8,7 @@ import { getSettings } from "./settings";
 import { BrandIndex, normalizeBrand, type Match } from "./matching";
 import { emptyFacts, scoreBrand, scoreCredibility, supplierVerdict, type BrandFacts, type Evidence } from "./scoring";
 import { countryName } from "./countries";
-import { supplierFit } from "./usfit";
+import { brandCategory, supplierFit, wishlistSplit } from "./usfit";
 import { detectCountry } from "./country-detect";
 import { matchSupplier } from "./match-store";
 
@@ -223,23 +223,26 @@ export const screeningHandlers: Record<string, Handler> = {
       const firm = w && ["EXACT", "ALTERNATIVE_NAME"].includes(w.match.type);
       const facts: BrandFacts = { ...(st.facts?.[k] ?? emptyFacts()) };
       if (firm && w!.category) { if (!facts.category || facts.classifiedBy === "none") { facts.classifiedBy = "wishlist"; facts.category = w!.category; facts.subcategory = w!.subcategory; } }
+      facts.category = brandCategory(b.name, facts.category);
       const claim = claimFor(b.name, siteSrc);
       facts.authorizationEvidence ??= claim.auth; facts.usRightsEvidence ??= claim.us;
       const mentions = siteSrc.reduce((n, x) => n + snippetsAround(b.name, x.content, 3).length, 0);
       const res = scoreBrand({ brand: b.name, facts, wish: w ? { matchType: w.match.type, confidence: w.match.confidence, priority: w.priority } : null, wantedCategories: cats, wishlistSize: size, // The strategy in Settings is the company's own, so it never shapes an outside user's report.
         strategy: s.workspace ? "" : cfg.strategy, productCount: b.count, mentions, supplierCountry: country, countryBasis, supplierType: s.supplier_type, credibility: cred.score, conflicts }, cfg);
-      return { b, k, facts, res };
+      return { b, k, facts, res, firm: !!firm };
     });
     const fit = supplierFit(scored.map((x) => ({ name: x.b.name, facts: x.facts })), st.profile, country);
     const v = supplierVerdict(scored.map((x) => ({ name: x.b.name, score: x.res.total, verdict: x.res.verdict })), cred.score, adverse.length, country, cfg, fit);
+    const split = wishlistSplit(scored.map((x) => ({ name: x.b.name, facts: x.facts, firm: x.firm, verdict: x.res.verdict })), country), names = (l: string[]) => l.slice(0, 12).join(", ") + (l.length > 12 ? ` and ${l.length - 12} more` : "");
+    if (split?.buyable.length) v.explanation = `${v.explanation} ${v.verdict === "NO-GO" ? "Even so, it has" : "It has"} ${split.buyable.length} wishlist brand(s) whose category you can source from there: ${names(split.buyable.map((x) => x.name))}.`;
     if (st.site?.reachable && !st.searched) ctx.limit("Web search was not available, so independent reputation was not checked.");
     const parts = cred.parts;
     const report = {
-      explanation: v.explanation, usFit: fit,
+      explanation: v.explanation, usFit: fit, buyable: split?.buyable ?? [], avoid: split?.avoid ?? [],
       positives: [...parts.filter((p) => p.status === "positive").map((p) => `${p.label}: ${p.reason}`), ...(scored.filter((x) => x.res.verdict === "GO").length ? [`${scored.filter((x) => x.res.verdict === "GO").length} brand(s) scored GO.`] : [])],
       negatives: [...parts.filter((p) => p.status === "negative").map((p) => `${p.label}: ${p.reason}`), ...(["BLOCKED", "PARTIAL"].includes(fit.status) ? [`US selling fit: ${fit.summary}`] : []), ...conflicts],
       unverified: parts.filter((p) => p.status === "unverified").map((p) => `${p.label}: ${p.reason}`),
-      nextSteps: [...new Set([fit.status === "BLOCKED" && "Do not buy for Amazon US unless the supplier proves in writing that it stocks US versions.", fit.status === "PARTIAL" && "Leave out the categories marked Not suitable.", !scored.length && "Upload a catalogue or paste the brand list.", "Run Supplier Validation before opening an account.", ...scored.filter((x) => x.res.verdict !== "NO-GO").slice(0, 10).flatMap((x) => x.res.nextSteps.slice(0, 3))].filter(Boolean) as string[])].slice(0, 7),
+      nextSteps: [...new Set([split?.buyable.length && `Buy only from the wishlist brands that can work: ${names(split.buyable.map((x) => x.name))}.`, fit.status === "BLOCKED" && (split?.buyable.length ? "Do not buy its other brands for Amazon US unless" : "Do not buy for Amazon US unless") + " the supplier proves in writing that it stocks US versions.", fit.status === "PARTIAL" && "Leave out the categories marked Not suitable.", !scored.length && "Upload a catalogue or paste the brand list.", "Run Supplier Validation before opening an account.", ...scored.filter((x) => x.res.verdict !== "NO-GO").slice(0, 10).flatMap((x) => x.res.nextSteps.slice(0, 3))].filter(Boolean) as string[])].slice(0, 7),
       adverseSources: adverse.map((a) => ({ title: a.title, url: a.url })),
     };
     const profile = { ...(st.profile ?? {}), emails: f.emails, phone: f.phone, address: f.address, founded: f.founded, domain: st.domain ?? null, registry: st.registry ?? [], site: st.site ?? null, country: country ? { name: country, sure: !countryBasis, basis: found?.basis ?? null } : null, aiUsed: !!st.profile || Object.keys(st.facts ?? {}).length > 0 };

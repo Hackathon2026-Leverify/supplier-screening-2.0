@@ -11,7 +11,7 @@ export async function bulkDetail(id: string) {
   const b = await one<BulkSummary & { skipped: { name: string; reason: string }[] }>(`${SUMMARY} where b.id=$1 group by b.id`, [id]);
   if (!b) return null;
   const [rows, extra] = await Promise.all([
-    query(`select j.id job,j.status,j.error,s.id supplier_id,s.name,s.domain,sc.verdict,sc.overall_score score,
+    query(`select j.id job,j.status,j.error,s.id supplier_id,s.name,s.domain,sc.verdict,sc.overall_score score,coalesce(jsonb_array_length(sc.report->'buyable'),0) buy_count,
       (select t->>'label' from jsonb_array_elements(j.tasks) t where t->>'status'='running' limit 1) step,(j.started_at is not null) started,greatest(0,extract(epoch from j.run_after-now()))::int wait
       from research_jobs j join suppliers s on s.id=j.supplier_id left join supplier_screenings sc on sc.supplier_id=s.id and sc.is_current where j.bulk_id=$1 order by j.bulk_position`, [id]),
     one<{ skipped: { name: string; reason: string }[] }>("select skipped from bulk_uploads where id=$1", [id])]);
