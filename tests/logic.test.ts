@@ -260,12 +260,17 @@ describe("separate US problems", () => {
     for (const c of ["Guitar Amplifiers", "Synthesizers", "Digital Pianos", "Audio Amplifiers"]) { expect(st(c), c).toBe("BLOCKED"); expect(F(c), c).toContain("Voltage and plug"); }
     expect(st("Electric Guitars")).toBe("CHECK"); expect(F("Electric Guitars")).toEqual(["Voltage and plug"]); expect(st("Guitars", "Germany", "no")).toBe("CHECK");
   });
-  it("flags heavy goods without blocking them", () => { expect(st("Furniture", "Germany", "no")).toBe("CHECK"); expect(F("Furniture", "Germany", "no")).toEqual(["Heavy or bulky"]); expect(F("Home Appliances")).toContain("Heavy or bulky"); expect(F("Board Games", "Germany", "no")).toEqual([]); });
+  it("blocks heavy and oversized goods from any non-US country because of shipping", () => {
+    for (const c of ["Solar Panels", "Solar Plates", "Furniture", "Cranes", "Freezers", "Heavy Machinery", "Steel Beams", "Racing Seats", "Treadmills", "Outdoor Furniture", "Bicycles"]) for (const x of ["Spain", "Taiwan", "Canada"]) { expect(st(c, x, "no"), c).toBe("BLOCKED"); expect(F(c, x, "no"), c).toContain("Heavy or oversized"); }
+    expect(categoryFit("Solar Panels", "Spain", { electrical: "yes" }).reason).toMatch(/no voltage problem.*margin/); expect(F("Solar Panels", "Spain")).toEqual(["Heavy or oversized"]); expect(categoryFit("Home Appliances", "Spain", { electrical: "yes" }).reason).toMatch(/220–240V.*margin/);
+    expect(categoryFit("Solar Panels", "Spain", { usVariantEvidence: { quote: "US version", url: "https://a.b" } as any }).status).toBe("BLOCKED"); expect(st("Solar Panels", "United States", "no")).not.toBe("BLOCKED");
+    for (const c of ["Heat Sinks", "Grinding Wheels", "PC Radiators", "Toy Cranes", "Model Cranes", "Furniture Hardware", "Bicycle Accessories", "Signal Generators", "Computer Cabinets", "Board Games", "Memory", "Saw Chains"]) expect(F(c, "Germany", "no"), c).not.toContain("Heavy or oversized");
+  });
   it("blocks guns and gun accessories, but not other kinds of gun", () => {
     for (const c of ["Firearms", "Handguns", "Firearm Accessories", "Shooting Accessories", "Muzzle Devices", "Weapon Lights", "Rifle Scopes", "Ammunition"]) { expect(st(c, "Germany", "no"), c).toBe("BLOCKED"); expect(F(c, "Germany", "no"), c).toContain("Firearm rules"); }
     for (const c of ["Glue Guns", "Heat Guns", "Nail Guns", "Fiber Optics"]) expect(F(c, "Germany", "no"), c).not.toContain("Firearm rules"); expect(brandCategory("EOTech", "Optics")).toBe("Firearm Accessories"); expect(st("Firearm Accessories", "United States", "no")).not.toBe("BLOCKED");
   });
-  it("does not blame voltage for USB, battery or solar goods", () => { for (const c of ["Headphones", "Headsets", "VR Headsets", "Game Controllers", "GPS Navigation", "Solar Panels", "Industrial Adhesives", "Memory", "Drones"]) { expect(st(c), c).not.toBe("BLOCKED"); expect(F(c), c).not.toContain("Voltage and plug"); } });
+  it("does not blame voltage for USB, battery or solar goods", () => { for (const c of ["Headphones", "Headsets", "VR Headsets", "Game Controllers", "GPS Navigation", "Industrial Adhesives", "Memory", "Drones"]) { expect(st(c), c).not.toBe("BLOCKED"); expect(F(c), c).not.toContain("Voltage and plug"); } });
   it("sums the reasons up for the supplier and lists them for the brand", () => {
     const b = (name: string, category: string) => ({ name, facts: { ...emptyFacts(), category, electrical: "yes" as const } }), f = supplierFit([b("A", "Routers"), b("B", "Two-Way Radios"), b("C", "Power Tools")], null, "Germany");
     expect(f.summary).toMatch(/Reasons: (radio frequency|voltage and plug) \(2\)/); expect(f.summary).toContain("mains frequency (1)"); const u = usSelling("Two-Way Radios", "Germany", { electrical: "yes" })!; expect(u.points[0]).toMatch(/^Radio frequency: /); expect(u.points.join()).not.toContain("220–240V"); expect(u.risks).toEqual(["Radio frequency"]);

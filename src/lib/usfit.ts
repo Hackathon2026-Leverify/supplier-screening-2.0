@@ -22,7 +22,11 @@ const BROADCAST = /\b(portable|fm|dab|internet|clock|digital|table) radios?|radi
 const WIFI = /wi-?fi|wireless|access points?|routers?|antennas?|mesh|backhaul|radio links?|millimeter-wave|network(ing)?( (equipment|devices?|hardware|gear|products?|distribution))?$/i, ANY_RADIO = /\bradios?\b(?![ -]control)|\brf\b/i;
 const FIREARM = /\b(firearms?|gun (parts?|accessor\w*|sights?|cleaning|holsters?)|handguns?|holsters?|muzzle|suppressors?|silencers?|weapon (lights?|sights?|accessor\w*)|rifle ?scopes?|riflescopes?|red dot|reflex sights?|shooting (accessor\w*|optics)|thermal optics|tactical (accessor\w*|gear)|gun magazines?)\b/i;
 const INSTRUMENT = /musical instrument|\bguitars?\b|\bbass(es)?\b|synthesi[sz]er|digital piano|electric piano|\bpianos?\b|\bdrums?\b|\bamps?\b|effects? pedals?/i, POWERED_INSTRUMENT = /amplifier|\bamps?\b|synthesi[sz]er|digital piano|electric (piano|drum)|electronic drum|keyboard|pedal/i;
-const BULKY = /furniture|sofas?|mattress|\bbeds?\b|treadmill|gym equipment|fitness (equipment|machine)|exercise (equipment|bike)|dumbbell|weight plates|kettlebell|trampoline|kayak|bicycles?|\be-?bikes?|scooters?|generators?|air compressor|home appliances|major appliances|refrigerat|freezers?|washing machine|dishwasher|\bovens?\b|cookers?|air condition|bathtub|\btoilets?\b|\bsinks?\b|tiles?\b|flooring|\bt[iy]res?\b|\bwheels\b|ladders?|machinery|\bsafes\b|\bpianos?\b|\bgrills?\b|lawn ?mowers?|water heaters?|boilers?|radiators?|\bdoors\b|racing seats?|solar panels?|power stations?|televisions?|\btvs?\b|projection screens?|server racks?|industrial equipment|pallet/i;
+const BULKY = /furniture|sofas?|mattress|\bbeds?\b|treadmill|gym equipment|fitness (equipment|machine)|exercise (equipment|bike)|dumbbell|weight plates|kettlebell|trampoline|kayak|bicycles?|\be-?bikes?|scooters?|generators?|air compressor|home appliances|major appliances|refrigerat|freezers?|washing machine|dishwasher|\bovens?\b|cookers?|air condition|bathtub|\btoilets?\b|\bsinks?\b|tiles?\b|flooring|\bt[iy]res?\b|\bwheels\b|ladders?|machinery|\bsafes\b|\bpianos?\b|\bgrills?\b|lawn ?mowers?|water heaters?|boilers?|radiators?|\bdoors\b|racing seats?|solar panels?|power stations?|televisions?|\btvs?\b|projection screens?|server racks?|industrial equipment|pallet|solar (plates?|modules?)|\bcranes?\b|forklifts?|excavators?|\btractors?\b|heavy (equipment|duty machine\w*|machine\w*|goods)|construction (equipment|materials?)|building materials?|steel (beams?|sheets?|plates?|bars?|pipes?)|sheet metal|scaffold|\bhoists?\b|anvils?|cement|concrete|lumber|timber|plywood|wardrobes?|cabinets?|workbench|\bdesks?\b|hot tubs?|swimming pools?|\bengines\b|\bfridges?\b|barbells?|weight benches|bed frames?/i;
+/** Small goods whose names contain a word from BULKY, such as a PC radiator, a grinding wheel or a toy crane. */
+const NOT_BULKY = /heat ?sinks?|(grinding|cutting|polishing|flap|abrasive|measuring|hot|steering|caster) wheels?|abrasive|\b(parts?|spares?|accessor\w*|cleaners?|polish|covers?|hardware|hinges?|handles?|knobs?|thermometers?|adhesives?|sealants?|paints?|software|scale models?|models?|filters?|lamps?|lighting|locks?|castors?|casters?|mats?|bedding|organizers?|remotes?|cables?|chargers?|controllers?|tools?)\b|signal generators?|(pc|computer|cpu|water|liquid) (cooling|radiators?|cases?|cabinets?)/i;
+const isBulky = (t: string) => BULKY.test(t) && !NOT_BULKY.test(t) && !TOYS.test(t);
+const COSTLY = "Large or heavy goods cost so much to ship to the US that little or no margin is left. Duty and Amazon's oversize storage and delivery fees come on top.";
 /** Runs on USB or its own battery, so mains voltage is not the problem. */
 const USB = /head(phones?|sets?)|earbuds?|earphones?|game controllers?|gaming controllers?|\bvr\b|gps|navigation|microphones?/i;
 const HZ60 = new Set(["KR", "PH", "PE", "SA"]);
@@ -61,7 +65,7 @@ const isUsb = (t: string) => USB.test(t) && !WIRELESS_MIC.test(t) && !SMART.test
 const isComputer = (t: string) => !isNet(t) && COMPUTER.test(t) && !/lighting|lamps?\b|projector|appliance/i.test(t) || (DRIVES.test(t) && !OTHER_STORAGE.test(t));
 /** A band used abroad that needs a US version. Bluetooth and plain computer goods are not in this group. */
 const isRadio = (t: string) => !isComputer(t) && !isUsb(t) && [TWO_WAY, CORDLESS, MOBILE, WIRELESS_MIC, ANY_RADIO].some((r) => r.test(t));
-const isMains = (t: string, f: Facts) => !LOW_VOLTAGE.test(t) && !TWO_WAY.test(t) && !MOBILE.test(t) && !isUsb(t) && !isComputer(t) && !PASSIVE.test(t) && !/solar panels?/i.test(t) && !(BATTERY.test(t) && !BIG_BATTERY.test(t)) && !(INSTRUMENT.test(t) && /guitars?|bass/i.test(t) && !POWERED_INSTRUMENT.test(t)) && (MAINS.test(t) || (INSTRUMENT.test(t) && POWERED_INSTRUMENT.test(t)) || (f.electrical === "yes" && !((TOYS.test(t) || SPORTS.test(t)) && !POWERED.test(t))));
+const isMains = (t: string, f: Facts) => !LOW_VOLTAGE.test(t) && !TWO_WAY.test(t) && !MOBILE.test(t) && !isUsb(t) && !isComputer(t) && !PASSIVE.test(t) && !/solar (panels?|plates?|modules?)/i.test(t) && !(BATTERY.test(t) && !BIG_BATTERY.test(t)) && !(INSTRUMENT.test(t) && /guitars?|bass/i.test(t) && !POWERED_INSTRUMENT.test(t)) && (MAINS.test(t) || (INSTRUMENT.test(t) && POWERED_INSTRUMENT.test(t)) || (f.electrical === "yes" && !((TOYS.test(t) || SPORTS.test(t)) && !POWERED.test(t))));
 
 /** Every separate problem that applies to this category when it comes from abroad. */
 export function usFactors(category: string | null, country: string | null, f: Facts = {}): Factor[] {
@@ -88,11 +92,18 @@ export function usFactors(category: string | null, country: string | null, f: Fa
     add("Voltage and plug", `products sold in ${from} are normally made for 220–240V with a non-US plug. US mains is 120V.`);
     if (hz && /motor|clock|timer|turntable|appliance|vacuum|pump|compressor|refrigerat|washing|tools?\b|machine|fans?\b|air condition|hair ?dryer|mixer|grinder|industrial/i.test(t)) add("Mains frequency", `mains power in ${from} is 50 Hz and in the US 60 Hz. Motors, pumps, clocks and timers can run at the wrong speed even with a voltage converter.`);
   }
-  if (BULKY.test(t)) add("Heavy or bulky", `large or heavy items cost much more to ship from ${from}, and Amazon charges higher storage and delivery fees for them. Work out the full delivered cost before you order.`);
+  if (isBulky(t)) add("Heavy or oversized", `large or heavy items cost so much to ship from ${from} that little or no margin is left. Duty and Amazon's oversize storage and delivery fees come on top.`);
   return out;
 }
 
+/** Heavy and oversized goods from outside the US are always a no, even when nothing else stops them: shipping takes the margin. */
 export function categoryFit(category: string | null, country: string | null, f: Facts = {}): Fit {
+  const fit = baseFit(category, country, f), cc = countryCode(country);
+  if (!cc || cc === "US" || !isBulky(clean(category))) return fit;
+  return fit.status === "BLOCKED" ? { ...fit, reason: `${fit.reason} ${COSTLY}` } : { status: "BLOCKED", reason: `${/solar/i.test(category!) ? "Solar panels have no voltage problem, but they are large and heavy. " : ""}${COSTLY}`, url: "https://sell.amazon.com/fulfillment-by-amazon" };
+}
+
+function baseFit(category: string | null, country: string | null, f: Facts = {}): Fit {
   const cc = countryCode(country), us = cc === "US", t = clean(category), from = inText(country), v220 = !!cc && REGION_220.has(cc);
   if (cc && EMBARGOED.has(cc)) return { status: "BLOCKED", reason: `${country} is under a comprehensive US embargo.`, url: "https://ofac.treasury.gov/sanctions-programs-and-country-information" };
   if (isProhibited(t)) { const r = rulesFor(t).at(-1)!; return { status: "BLOCKED", reason: r.concern, url: r.url }; }
@@ -113,7 +124,6 @@ export function categoryFit(category: string | null, country: string | null, f: 
   if (own && TOYS.test(t)) return { status: "CHECK", reason: "Toys and games can be sourced outside the US. Get a Children's Product Certificate if they are for children, and check English packaging and Amazon's toy approval.", url: "https://www.cpsc.gov/Business--Manufacturing/Business-Education/Toy-Safety" };
   if (own && SPORTS.test(t)) return { status: "CHECK", reason: "Sports and outdoor goods can usually be sourced outside the US. Check sizes and units, labels, and the charger on anything powered.", url: "https://hts.usitc.gov/" };
   if (cc && isUsb(t)) return { status: "CHECK", reason: "These run on USB or their own battery, so mains voltage is not a barrier. Check the charger plug, FCC ID, US warranty and, for navigation, US maps.", url: "https://www.fcc.gov/oet/ea" };
-  if (/solar panels?/i.test(t)) return { status: "CHECK", reason: "Solar panels are not tied to mains voltage, but the US can charge high extra duties on them, and buyers expect UL certification.", url: "https://hts.usitc.gov/" };
   if (own && BATTERY.test(t) && !BIG_BATTERY.test(t)) return { status: "CHECK", reason: "These do not depend on mains voltage. Check the charger plug, FCC approval, battery shipping rules and US warranty for each model.", url: "https://www.fcc.gov/oet/ea" };
   if (RADIO.test(t)) return usVersion ? { status: "CHECK", reason: "A source mentions US versions. Confirm the FCC ID and US plug for each model.", url: "https://www.fcc.gov/oet/ea" }
     : v220 ? { status: "BLOCKED", reason: `Network and radio devices sold in ${from} use local radio channels and normally have a non-US plug. US sale needs FCC-authorized US versions, and none were found.`, url: "https://www.fcc.gov/oet/ea" }
@@ -128,7 +138,6 @@ export function categoryFit(category: string | null, country: string | null, f: 
   if (ELECTRONIC.test(t)) return { status: "CHECK", reason: "Confirm the charger or plug, voltage and FCC authorization for each model.", url: "https://www.fcc.gov/oet/ea" };
   if (rule) return { status: "CHECK", reason: `${rule.concern} Goods packed for another market often need US labels.`, url: rule.url };
   if (!t) return { status: "UNKNOWN", reason: "The category could not be identified." };
-  if (BULKY.test(t)) return { status: "CHECK", reason: `No voltage or approval barrier was identified, but these are often large or heavy, so shipping from ${from} can cost more than the profit.`, url: "https://sell.amazon.com/fulfillment-by-amazon" };
   return { status: "SELLABLE", reason: "No voltage, plug or category-specific barrier was identified. Duties and origin labels still apply.", url: "https://hts.usitc.gov/" };
 }
 
@@ -159,7 +168,7 @@ export type Buyable = { name: string; category: string; note: string };
 export function wishlistSplit(brands: { name: string; facts: Facts & { category: string | null }; firm: boolean; verdict: string }[], country: string | null): { buyable: Buyable[]; avoid: string[] } | null {
   const cc = countryCode(country); if (!cc || cc === "US") return null;
   const wished = brands.filter((b) => b.firm).map((b) => ({ b, fit: categoryFit(b.facts.category, country, b.facts) }));
-  return { buyable: wished.filter((x) => ["CHECK", "SELLABLE"].includes(x.fit.status) && x.b.verdict !== "NO-GO").map((x) => ({ name: x.b.name, category: x.b.facts.category!, note: [x.fit.reason, ...usFactors(x.b.facts.category, country, x.b.facts).filter((r) => r.label === "Heavy or bulky" && !x.fit.reason.includes("heavy")).map((r) => `${r.label}: ${r.text}`)].join(" ") })), avoid: wished.filter((x) => x.fit.status === "BLOCKED").map((x) => x.b.name) };
+  return { buyable: wished.filter((x) => ["CHECK", "SELLABLE"].includes(x.fit.status) && x.b.verdict !== "NO-GO").map((x) => ({ name: x.b.name, category: x.b.facts.category!, note: x.fit.reason })), avoid: wished.filter((x) => x.fit.status === "BLOCKED").map((x) => x.b.name) };
 }
 
 const ORDER: FitStatus[] = ["BLOCKED", "CHECK", "SELLABLE", "UNKNOWN"];
@@ -174,7 +183,7 @@ export function supplierFit(brands: { name: string; facts: Facts & { category: s
   const useBrands = known.length > 0 && known.length >= brands.length * 0.2;
   const cats = useBrands ? [] : [...new Set((profile?.product_categories ?? []).map((c) => c.trim()).filter(Boolean))].map((category) => ({ category, fit: categoryFit(category, country), risks: usFactors(category, country).map((r) => r.label) }));
   // The supplier's own description settles a borderline list, such as "wholesale of electrical devices" with vague category names.
-  const core = !useBrands && !!profile?.description && categoryFit(profile.description, country).status === "BLOCKED";
+  const core = !useBrands && !!profile?.description && baseFit(profile.description, country).status === "BLOCKED";
   if (core) for (const c of cats) if (c.fit.status === "SELLABLE") c.fit = { status: "CHECK", reason: "Too vague to judge. It may belong to the unsuitable range, so ask what it includes." };
   const items = useBrands ? known : cats, rows = group(useBrands ? byBrand : cats), what = useBrands ? "brands" : "product categories";
   if (!items.length) return { status: "UNKNOWN", basis: "none", rows, summary: "Product categories could not be identified, so US selling fit is unknown. Upload a catalogue or paste the brand list." };
