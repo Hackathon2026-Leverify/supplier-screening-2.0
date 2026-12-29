@@ -1,6 +1,6 @@
 import type { AppSettings } from "./settings";
 import { countryCode, EMBARGOED, HIGH_RISK, inText, REGION_220 } from "./countries";
-import { categoryFit, usSelling, type SupplierFit, type UsSelling } from "./usfit";
+import { categoryFit, usFactors, usSelling, type SupplierFit, type UsSelling } from "./usfit";
 import { isProhibited, rulesFor, SELLER_CENTRAL } from "./rules";
 
 export type Status = "positive" | "negative" | "unverified";
@@ -71,9 +71,10 @@ export function scoreBrand(i: BrandInput, t: Pick<AppSettings, "goThreshold" | "
     : f.voltage !== "unknown" && f.voltageEvidence ? { label: "Voltage and plug", points: f.voltage === "dual" ? 7 : 8, max: 8, status: "positive", reason: `${f.voltage === "dual" ? "Dual voltage; confirm the plug type." : "110–120V compatible."} ${quoted(f.voltageEvidence)}`, url: f.voltageEvidence.url }
     : f.electrical === "yes" ? { label: "Voltage and plug", points: us ? 4 : mainsRisk ? 1 : 2, max: 8, status: "unverified", reason: mainsRisk ? "Electrical goods from a 220–240V region. Get written 110–120V and US plug confirmation." : "Electrical goods with no voltage evidence. Confirm 110–120V and US plug." }
     : { label: "Voltage and plug", points: 4, max: 8, status: "unverified", reason: "Could not tell whether the products are electrical." });
-  const rules = rulesFor(catText);
+  const rules = rulesFor(catText), risk = usFactors(f.category, i.supplierCountry, f), radio = risk.find((r) => r.label === "Radio frequency"), plug = risk.find((r) => r.label === "Voltage and plug");
+  if (cc && !us && f.electrical === "yes" && T[0].status === "unverified") T[0].reason = plug ? `Get written confirmation: ${plug.text}` : "Not tied to mains voltage. Check the charger plug on each model.";
   T.push(f.standardsEvidence ? { label: "Product standards", points: 4, max: 4, status: "positive", reason: quoted(f.standardsEvidence), url: f.standardsEvidence.url }
-    : { label: "Product standards", points: rules.length ? 1.5 : 2, max: 4, status: "unverified", reason: rules.length ? `${rules[0].regulator} rules may apply: ${rules[0].concern}` : "No certification or standards evidence found.", url: rules[0]?.url });
+    : { label: "Product standards", points: rules.length ? 1.5 : 2, max: 4, status: "unverified", reason: radio ? `Radio frequency: ${radio.text}` : rules.length ? `${rules[0].regulator} rules may apply: ${rules[0].concern}` : "No certification or standards evidence found.", url: radio ? "https://www.fcc.gov/oet/ea" : rules[0]?.url });
   T.push({ label: "Labels and packaging", points: us ? 2.5 : 1, max: 4, status: "unverified", reason: us ? "US labels are likely from a US supplier, but no label was checked." : "Check for English labels, country of origin and US units." });
   T.push(f.usVariantEvidence ? { label: "US product variants", points: 4, max: 4, status: "positive", reason: quoted(f.usVariantEvidence), url: f.usVariantEvidence.url }
     : { label: "US product variants", points: us ? 2.5 : 1, max: 4, status: "unverified", reason: "US-specific model numbers or UPCs were not confirmed." });

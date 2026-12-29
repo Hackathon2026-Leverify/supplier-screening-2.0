@@ -238,7 +238,7 @@ export const screeningHandlers: Record<string, Handler> = {
     if (st.site?.reachable && !st.searched) ctx.limit("Web search was not available, so independent reputation was not checked.");
     const parts = cred.parts;
     const report = {
-      explanation: v.explanation, usFit: fit, buyable: split?.buyable ?? [], avoid: split?.avoid ?? [],
+      explanation: v.explanation, rules: 3, usFit: fit, buyable: split?.buyable ?? [], avoid: split?.avoid ?? [],
       positives: [...parts.filter((p) => p.status === "positive").map((p) => `${p.label}: ${p.reason}`), ...(scored.filter((x) => x.res.verdict === "GO").length ? [`${scored.filter((x) => x.res.verdict === "GO").length} brand(s) scored GO.`] : [])],
       negatives: [...parts.filter((p) => p.status === "negative").map((p) => `${p.label}: ${p.reason}`), ...(["BLOCKED", "PARTIAL"].includes(fit.status) ? [`US selling fit: ${fit.summary}`] : []), ...conflicts],
       unverified: parts.filter((p) => p.status === "unverified").map((p) => `${p.label}: ${p.reason}`),

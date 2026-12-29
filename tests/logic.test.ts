@@ -247,3 +247,27 @@ describe("category rules for non-US suppliers", () => {
     expect(s.buyable.map((b) => b.name)).toEqual(["Intel"]); expect(s.avoid).toEqual(["MikroTik", "Dyson"]); expect(wishlistSplit([x("Intel", "CPU")], "United States")).toBeNull(); expect(wishlistSplit([], null)).toBeNull();
   });
 });
+import { usFactors } from "@/lib/usfit";
+describe("separate US problems", () => {
+  const F = (c: string, country = "Germany", el = "yes") => usFactors(c, country, { electrical: el as any }).map((x) => x.label), st = (c: string, country = "Germany", el = "yes") => categoryFit(c, country, { electrical: el as any }).status;
+  it("names radio frequency, not only voltage", () => {
+    for (const c of ["Two-Way Radios", "CB Radios", "Portable Radios", "Cordless Phones", "Smartphones", "Wireless Microphones", "Wi‑Fi Access Points", "Routers"]) { expect(F(c), c).toContain("Radio frequency"); expect(st(c), c).toBe("BLOCKED"); }
+    expect(F("WiFi Access Points")).toEqual(["Radio frequency", "Voltage and plug"]); expect(F("Network Switches")).toEqual(["Voltage and plug"]); expect(F("Smart Locks")).toContain("Radio frequency"); expect(F("Two-Way Radios", "Canada")).toEqual([]); expect(F("Two-Way Radios", "Taiwan")).toContain("Radio frequency");
+    expect(usFactors("Two-Way Radios", "Germany")[0].text).toContain("PMR446"); expect(usFactors("Cordless Phones", "Germany")[0].text).toContain("1920–1930"); expect(F("Two-Way Radios")).toEqual(["Radio frequency"]); expect(F("Filters", "Germany", "no")).toEqual([]); expect(F("Radio Control Toys", "Germany", "no")).not.toContain("Radio frequency");
+  });
+  it("adds 50/60 Hz for motors only where the mains differ", () => { expect(F("Power Tools")).toEqual(["Voltage and plug", "Mains frequency"]); expect(F("Power Tools", "South Korea")).toEqual(["Voltage and plug"]); expect(F("Lighting")).toEqual(["Voltage and plug"]); expect(F("Power Tools", "United States")).toEqual([]); });
+  it("separates powered music equipment from plain instruments", () => {
+    for (const c of ["Guitar Amplifiers", "Synthesizers", "Digital Pianos", "Audio Amplifiers"]) { expect(st(c), c).toBe("BLOCKED"); expect(F(c), c).toContain("Voltage and plug"); }
+    expect(st("Electric Guitars")).toBe("CHECK"); expect(F("Electric Guitars")).toEqual(["Voltage and plug"]); expect(st("Guitars", "Germany", "no")).toBe("CHECK");
+  });
+  it("flags heavy goods without blocking them", () => { expect(st("Furniture", "Germany", "no")).toBe("CHECK"); expect(F("Furniture", "Germany", "no")).toEqual(["Heavy or bulky"]); expect(F("Home Appliances")).toContain("Heavy or bulky"); expect(F("Board Games", "Germany", "no")).toEqual([]); });
+  it("blocks guns and gun accessories, but not other kinds of gun", () => {
+    for (const c of ["Firearms", "Handguns", "Firearm Accessories", "Shooting Accessories", "Muzzle Devices", "Weapon Lights", "Rifle Scopes", "Ammunition"]) { expect(st(c, "Germany", "no"), c).toBe("BLOCKED"); expect(F(c, "Germany", "no"), c).toContain("Firearm rules"); }
+    for (const c of ["Glue Guns", "Heat Guns", "Nail Guns", "Fiber Optics"]) expect(F(c, "Germany", "no"), c).not.toContain("Firearm rules"); expect(brandCategory("EOTech", "Optics")).toBe("Firearm Accessories"); expect(st("Firearm Accessories", "United States", "no")).not.toBe("BLOCKED");
+  });
+  it("does not blame voltage for USB, battery or solar goods", () => { for (const c of ["Headphones", "Headsets", "VR Headsets", "Game Controllers", "GPS Navigation", "Solar Panels", "Industrial Adhesives", "Memory", "Drones"]) { expect(st(c), c).not.toBe("BLOCKED"); expect(F(c), c).not.toContain("Voltage and plug"); } });
+  it("sums the reasons up for the supplier and lists them for the brand", () => {
+    const b = (name: string, category: string) => ({ name, facts: { ...emptyFacts(), category, electrical: "yes" as const } }), f = supplierFit([b("A", "Routers"), b("B", "Two-Way Radios"), b("C", "Power Tools")], null, "Germany");
+    expect(f.summary).toMatch(/Reasons: (radio frequency|voltage and plug) \(2\)/); expect(f.summary).toContain("mains frequency (1)"); const u = usSelling("Two-Way Radios", "Germany", { electrical: "yes" })!; expect(u.points[0]).toMatch(/^Radio frequency: /); expect(u.points.join()).not.toContain("220–240V"); expect(u.risks).toEqual(["Radio frequency"]);
+  });
+});
