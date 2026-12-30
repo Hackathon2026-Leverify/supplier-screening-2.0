@@ -162,36 +162,31 @@ export function unreadReason(limits: string[]): string {
   return "the website did not accept the connection during the scan";
 }
 /** Why parts of the credibility score could not be checked. Empty when everything was checked. */
-export function credibilityGaps(limits: string[], site: { reachable?: boolean; pages?: number } | null | undefined, searched: boolean): string[] {
+export function credibilityGaps(limits: string[], site: { reachable?: boolean; pages?: number } | null | undefined): string[] {
   return [
     !site?.reachable ? unreadReason(limits) : (site.pages ?? 0) <= 1 && limits.some((l) => /almost no readable text/.test(l)) && "the website's home page showed almost no text to the app, probably because it needs JavaScript",
-    !searched && "web search was not available, so reviews and reputation were not checked",
   ].filter(Boolean) as string[];
 }
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 
 export type Signals = {
   reachable: boolean; https: boolean; pages: number; nameOnSite: boolean; emailOnDomain: boolean; freeEmailOnly: boolean; phone: boolean; address: boolean;
-  registry: "match" | "partial" | "none" | "unchecked"; domainYears: number | null; foundedYear: number | null; independentHits: number; profileHits: number; adverseHits: number; searched: boolean;
-  documents: boolean; policies: boolean; countryConflict: boolean; /** Why the website could not be read. */ unread?: string | null;
+  registry: "match" | "partial" | "none" | "unchecked"; domainYears: number | null; foundedYear: number | null;
+  countryConflict: boolean; /** Why the website could not be read. */ unread?: string | null;
 };
+/** Four equal parts. Complaints, public mentions and documents are reported separately and do not change the score. */
 export function scoreCredibility(s: Signals): { score: number; parts: Part[] } {
   const p = (label: string, points: number, max: number, status: Status, reason: string): Part => ({ label, points: r1(points), max, status, reason });
   const years = Math.max(s.domainYears ?? 0, s.foundedYear ? new Date().getFullYear() - s.foundedYear : 0);
   const unread = !s.reachable ? s.unread ?? "the website could not be read" : null, skipped = `Not checked, because ${unread}.`;
   const parts = [
-    p("Website legitimacy", !s.reachable ? 0 : (s.https ? 0.5 : 0) + (s.pages >= 3 ? 0.4 : 0.2) + ((s.domainYears ?? 0) >= 2 ? 0.6 : 0), 1.5, !s.reachable ? "unverified" : (s.domainYears ?? 9) < 1 ? "negative" : s.https ? "positive" : "negative",
+    p("Website legitimacy", unread ? 0 : (s.https ? 0.8 : 0) + (s.pages >= 3 ? 0.7 : 0.3) + ((s.domainYears ?? 0) >= 2 ? 1 : 0), 2.5, unread ? "unverified" : (s.domainYears ?? 9) < 1 ? "negative" : s.https ? "positive" : "negative",
       unread ? `Not scored. ${cap(unread)}.` : `${s.https ? "Secure site" : "No HTTPS"}, ${s.pages} page(s) read${s.domainYears != null ? `, domain registered ${s.domainYears} year(s) ago` : ", domain age unknown"}. Design quality is not scored.`),
-    p("Identity consistency", (s.nameOnSite ? 0.7 : 0) + (s.emailOnDomain ? 0.4 : 0) + (s.registry === "match" ? 0.4 : 0) - (s.countryConflict ? 0.6 : 0) < 0 ? 0 : (s.nameOnSite ? 0.7 : 0) + (s.emailOnDomain ? 0.4 : 0) + (s.registry === "match" ? 0.4 : 0) - (s.countryConflict ? 0.6 : 0), 1.5, s.countryConflict ? "negative" : s.nameOnSite ? "positive" : "unverified",
-      s.countryConflict ? "The country entered differs from the country found in research." : s.nameOnSite ? "The company name appears on its own website." : unread ? skipped : "The company name was not found on the website."),
-    p("Public business presence", s.registry === "match" ? 1.5 : Math.min(1, (s.registry === "partial" ? 0.4 : 0) + s.profileHits * 0.3 + s.independentHits * 0.1), 1.5, s.registry === "match" ? "positive" : s.independentHits ? "positive" : "unverified",
-      s.registry === "match" ? "An active legal entity record matches the name." : s.searched ? `${s.independentHits} independent page(s) mention the company. No registry record was confirmed.` : "No registry match, and web search was not available."),
-    p("Contact information", (s.emailOnDomain ? 0.5 : 0) + (s.phone ? 0.4 : 0) + (s.address ? 0.6 : 0), 1.5, s.freeEmailOnly ? "negative" : s.phone && s.address ? "positive" : "unverified",
+    p("Identity consistency", Math.max(0, (s.nameOnSite ? 1.1 : 0) + (s.emailOnDomain ? 0.7 : 0) + (s.registry === "match" ? 0.7 : 0) - (s.countryConflict ? 1 : 0)), 2.5, s.countryConflict ? "negative" : s.nameOnSite || s.registry === "match" ? "positive" : "unverified",
+      s.countryConflict ? "The country entered differs from the country found in research." : [s.nameOnSite ? "The company name appears on its own website." : unread ? skipped : "The company name was not found on the website.", s.registry === "match" && "An active legal entity record matches the name."].filter(Boolean).join(" ")),
+    p("Contact information", (s.emailOnDomain ? 0.8 : 0) + (s.phone ? 0.7 : 0) + (s.address ? 1 : 0), 2.5, s.freeEmailOnly ? "negative" : s.phone && s.address ? "positive" : "unverified",
       s.freeEmailOnly ? "Only a free email address was found." : unread && !s.emailOnDomain && !s.phone && !s.address ? skipped : `Found: ${[s.emailOnDomain && "company email", s.phone && "phone", s.address && "address"].filter(Boolean).join(", ") || "none"}.`),
-    p("Company history", years >= 10 ? 1.3 : years >= 5 ? 1 : years >= 2 ? 0.6 : 0.1, 1.3, years >= 5 ? "positive" : years ? "unverified" : "unverified", years ? `About ${years} year(s) of history indicated by the domain record or the company's own statement.` : "No history evidence found."),
-    p("Independent reputation", !s.searched ? 0 : s.adverseHits ? 0 : Math.min(1.5, 0.5 + s.independentHits * 0.2), 1.5, s.adverseHits ? "negative" : s.independentHits >= 3 ? "positive" : "unverified",
-      !s.searched ? "Web search was not available, so reputation is unknown." : s.adverseHits ? `${s.adverseHits} page(s) mention complaints or fraud together with this name. Review them manually.` : `No complaints in the pages found, from ${s.independentHits} independent mention(s).`),
-    p("Available documentation", (s.documents ? 0.7 : 0) + (s.policies ? 0.5 : 0), 1.2, s.documents || s.policies ? "positive" : "unverified", s.documents || s.policies ? `Found: ${[s.documents && "catalogue or brand list", s.policies && "terms or policies"].filter(Boolean).join(", ")}.` : unread ? skipped : "No catalogue, terms or policies found."),
+    p("Company history", years >= 10 ? 2.5 : years >= 5 ? 1.9 : years >= 2 ? 1.2 : 0.2, 2.5, years >= 5 ? "positive" : "unverified", years ? `About ${years} year(s) of history indicated by the domain record or the company's own statement.` : "No history evidence found."),
   ];
   return { score: r1(parts.reduce((a, b) => a + b.points, 0)), parts };
 }

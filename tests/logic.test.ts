@@ -63,9 +63,11 @@ describe("scoring", () => {
     expect(g.status).toBe("unverified"); expect(g.points).toBeLessThan(g.max);
   });
   it("credibility tops out at 10 and is low with no evidence", () => {
-    const best = { reachable: true, https: true, pages: 9, nameOnSite: true, emailOnDomain: true, freeEmailOnly: false, phone: true, address: true, registry: "match" as const, domainYears: 20, foundedYear: 1990, independentHits: 9, profileHits: 3, adverseHits: 0, searched: true, documents: true, policies: true, countryConflict: false };
+    const best = { reachable: true, https: true, pages: 9, nameOnSite: true, emailOnDomain: true, freeEmailOnly: false, phone: true, address: true, registry: "match" as const, domainYears: 20, foundedYear: 1990, countryConflict: false };
     expect(scoreCredibility(best).score).toBe(10); expect(scoreCredibility(best).parts.reduce((a, p) => a + p.max, 0)).toBeCloseTo(10);
-    expect(scoreCredibility({ ...best, reachable: false, https: false, pages: 0, nameOnSite: false, emailOnDomain: false, phone: false, address: false, registry: "none", domainYears: null, foundedYear: null, independentHits: 0, profileHits: 0, searched: false, documents: false, policies: false }).score).toBeLessThan(1);
+    expect(scoreCredibility(best).parts.map((p) => [p.label, p.max])).toEqual([["Website legitimacy", 2.5], ["Identity consistency", 2.5], ["Contact information", 2.5], ["Company history", 2.5]]);
+    for (const p of scoreCredibility({ ...best, registry: "none", countryConflict: true, nameOnSite: false }).parts) { expect(p.points).toBeGreaterThanOrEqual(0); expect(p.points).toBeLessThanOrEqual(p.max); }
+    expect(scoreCredibility({ ...best, reachable: false, https: false, pages: 0, nameOnSite: false, emailOnDomain: false, phone: false, address: false, registry: "none", domainYears: null, foundedYear: null }).score).toBeLessThan(1);
   });
   it("does not reject a supplier only because no brands were found", () => expect(supplierVerdict([], 5, 0, "Canada", T).verdict).toBe("CONDITIONAL"));
 });
@@ -146,7 +148,7 @@ it("does not mistake directory small print for a complaint", () => {
   expect(isAdverse(help)).toBe(false); expect(isAdverse({ ...help, content: help.content + " Acme never delivered my order." })).toBe(true);
 });
 it("does not reject a supplier because its website blocked the app", () => {
-  const b = [{ name: "Milwaukee", score: 65, verdict: "CONDITIONAL" as const }], v = (read: boolean, cred = 2.3, score = 65) => supplierVerdict([{ ...b[0], score }], cred, 7, "United States", { goThreshold: 70, conditionalThreshold: 40 } as any, undefined, read, read ? [] : credibilityGaps(["The website refused automated access. This limit is respected."], { reachable: false }, true));
+  const b = [{ name: "Milwaukee", score: 65, verdict: "CONDITIONAL" as const }], v = (read: boolean, cred = 2.3, score = 65) => supplierVerdict([{ ...b[0], score }], cred, 7, "United States", { goThreshold: 70, conditionalThreshold: 40 } as any, undefined, read, read ? [] : credibilityGaps(["The website refused automated access. This limit is respected."], { reachable: false }));
   expect(v(false).verdict).toBe("CONDITIONAL"); expect(v(false).explanation).toContain("7 page(s) mention complaints");
   expect(v(false).explanation).toContain("The credibility score of 2.3/10 is not complete because the website blocked our bot, so the app could not access it.");
   expect(v(true).verdict).toBe("NO-GO"); expect(v(false, 2.3, 20).verdict).toBe("NO-GO"); expect(v(true, 7).explanation).not.toContain("not complete");
@@ -157,9 +159,9 @@ it("names the exact reason a website could not be read", () => {
   expect(down("Connect Timeout Error (attempted address: a.com:443, timeout: 10000ms)")).toContain("too long"); expect(down("getaddrinfo ENOTFOUND a.com")).toContain("check the link");
   expect(down("Client network socket disconnected before secure TLS connection was established")).toContain("did not accept");
   expect(unreadReason(["The website asks for a login. It was not bypassed."])).toContain("login"); expect(unreadReason(["No website was given."])).toContain("no website");
-  expect(credibilityGaps([], { reachable: true, pages: 5 }, true)).toEqual([]); expect(credibilityGaps([], { reachable: true, pages: 5 }, false)[0]).toContain("web search");
-  const c = scoreCredibility({ reachable: false, unread: "the website blocked our bot", https: false, pages: 0, nameOnSite: false, emailOnDomain: false, freeEmailOnly: false, phone: false, address: false, registry: "none", domainYears: 20, foundedYear: null, independentHits: 5, profileHits: 0, adverseHits: 0, searched: true, documents: false, policies: false, countryConflict: false });
-  expect(c.parts.filter((p) => p.reason.includes("blocked our bot")).length).toBe(4);
+  expect(credibilityGaps([], { reachable: true, pages: 5 })).toEqual([]);
+  const c = scoreCredibility({ reachable: false, unread: "the website blocked our bot", https: false, pages: 0, nameOnSite: false, emailOnDomain: false, freeEmailOnly: false, phone: false, address: false, registry: "none", domainYears: 20, foundedYear: null, countryConflict: false });
+  expect(c.parts.filter((p) => p.reason.includes("blocked our bot")).length).toBe(3); expect(c.score).toBe(2.5);
 });
 it("answers every part of a question without AI", () => {
   expect(routes("Which suppliers have the highest credibility scores, and what are their main risks?").map(([x]) => x)).toEqual(["search_suppliers", "risk_overview"]);

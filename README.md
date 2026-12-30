@@ -186,13 +186,12 @@ An admin can change the limits of 40 and 70 in Settings.
 
 | Part | Points |
 |---|---|
-| Website legitimacy | 1.5 |
-| Identity consistency | 1.5 |
-| Public business presence | 1.5 |
-| Contact information | 1.5 |
-| Independent reputation | 1.5 |
-| Company history | 1.3 |
-| Available documentation | 1.2 |
+| Website legitimacy | 2.5 |
+| Identity consistency | 2.5 |
+| Contact information | 2.5 |
+| Company history | 2.5 |
+
+Public mentions, documents and complaints do not earn or lose points. Complaint pages are still listed in the report for a person to read.
 
 The verdict is decided in this order:
 

@@ -200,17 +200,16 @@ export const screeningHandlers: Record<string, Handler> = {
   "screen.score": async (ctx) => {
     const s = await getSupplier(ctx.job.supplier_id), cfg = await getSettings(), src = await jobSources(ctx.job.id), st = ctx.state;
     const f = siteFacts(src, s), hits = src.filter((x) => x.source_type === "search_result" && x.meta.match && x.meta.independent);
-    const uniqueHosts = new Set(hits.map((h) => new URL(h.url).hostname)), adverse = hits.filter(isAdverse);
+    const adverse = hits.filter(isAdverse);
     const reg = (st.registry ?? []) as { exact: boolean; status: string; country: string }[];
     const hq = st.profile?.headquarters ? countryName(st.profile.headquarters_country) : null;
     const conflict = !!(hq && s.country && hq !== countryName(s.country));
-    const gaps = credibilityGaps(ctx.job.limitations, st.site, !!st.searched);
+    const gaps = credibilityGaps(ctx.job.limitations, st.site);
     const cred = scoreCredibility({
       unread: st.site?.reachable ? null : gaps[0],
       reachable: !!st.site?.reachable, https: !!st.site?.https, pages: st.site?.pages ?? 0, nameOnSite: f.nameOnSite, emailOnDomain: f.emailOnDomain, freeEmailOnly: f.freeEmailOnly, phone: !!f.phone, address: !!f.address,
       registry: !st.registry ? "unchecked" : reg.some((r) => r.exact && r.status === "ACTIVE" && (!s.country || countryName(r.country) === countryName(s.country))) ? "match" : reg.length ? "partial" : "none",
-      domainYears: yearsSince(st.domain?.registered), foundedYear: f.founded?.year ?? null, independentHits: uniqueHosts.size, profileHits: [...uniqueHosts].filter((h) => /linkedin|bbb\.org|dnb\.com|bloomberg|crunchbase|opencorporates|zoominfo/i.test(h)).length,
-      adverseHits: adverse.length, searched: !!st.searched, documents: f.documents || !!(st.catalogueBrands?.length), policies: f.policies, countryConflict: conflict,
+      domainYears: yearsSince(st.domain?.registered), foundedYear: f.founded?.year ?? null, countryConflict: conflict,
     });
     const conflicts = conflict ? [`The form says ${s.country}, but a source places the company in ${hq}.`] : [];
     const found = s.country ? null : detectCountry({ headquarters: hq ? st.profile.headquarters : null, aiCountry: st.profile?.headquarters_country, registry: reg, domain: s.domain, text: src.filter((x) => x.source_type === "supplier_site").map((x) => x.content).join("\n") });
@@ -237,12 +236,12 @@ export const screeningHandlers: Record<string, Handler> = {
     const v = supplierVerdict(scored.map((x) => ({ name: x.b.name, score: x.res.total, verdict: x.res.verdict })), cred.score, adverse.length, country, cfg, fit, !!st.site?.reachable, gaps);
     const split = wishlistSplit(scored.map((x) => ({ name: x.b.name, facts: x.facts, firm: x.firm, verdict: x.res.verdict })), country), names = (l: string[]) => l.slice(0, 12).join(", ") + (l.length > 12 ? ` and ${l.length - 12} more` : "");
     if (split?.buyable.length) v.explanation = `${v.explanation} ${v.verdict === "NO-GO" ? "Even so, it has" : "It has"} ${split.buyable.length} wishlist brand(s) whose category you can source from there: ${names(split.buyable.map((x) => x.name))}.`;
-    if (st.site?.reachable && !st.searched) ctx.limit("Web search was not available, so independent reputation was not checked.");
+    if (!st.searched) ctx.limit("Web search was not available, so public complaints were not checked.");
     const parts = cred.parts;
     const report = {
-      explanation: v.explanation, rules: 7, usFit: fit, buyable: split?.buyable ?? [], avoid: split?.avoid ?? [],
+      explanation: v.explanation, rules: 8, usFit: fit, buyable: split?.buyable ?? [], avoid: split?.avoid ?? [],
       positives: [...parts.filter((p) => p.status === "positive").map((p) => `${p.label}: ${p.reason}`), ...(scored.filter((x) => x.res.verdict === "GO").length ? [`${scored.filter((x) => x.res.verdict === "GO").length} brand(s) scored GO.`] : [])],
-      negatives: [...parts.filter((p) => p.status === "negative").map((p) => `${p.label}: ${p.reason}`), ...(["BLOCKED", "PARTIAL"].includes(fit.status) ? [`US selling fit: ${fit.summary}`] : []), ...conflicts],
+      negatives: [...parts.filter((p) => p.status === "negative").map((p) => `${p.label}: ${p.reason}`), ...(adverse.length ? [`Complaints: ${adverse.length} page(s) mention complaints or fraud together with this name. They may be about another company, so read them. They do not change the credibility score.`] : []), ...(["BLOCKED", "PARTIAL"].includes(fit.status) ? [`US selling fit: ${fit.summary}`] : []), ...conflicts],
       unverified: parts.filter((p) => p.status === "unverified").map((p) => `${p.label}: ${p.reason}`),
       nextSteps: [...new Set([fit.rows.some((r) => r.risks?.some((x) => /expiry/i.test(x))) && "Do not buy its food, supplement or cosmetic items for Amazon US, because they expire.", split?.buyable.length && `Buy only from the wishlist brands that can work: ${names(split.buyable.map((x) => x.name))}.`, fit.status === "BLOCKED" && !fit.rows[0]?.risks?.some((x) => /expiry/i.test(x)) && (split?.buyable.length ? "Do not buy its other brands for Amazon US unless" : "Do not buy for Amazon US unless") + " the supplier proves in writing that it stocks US versions.", fit.status === "PARTIAL" && "Leave out the categories marked Not suitable.", !scored.length && "Upload a catalogue or paste the brand list.", "Run Supplier Validation before opening an account.", ...scored.filter((x) => x.res.verdict !== "NO-GO").slice(0, 10).flatMap((x) => x.res.nextSteps.slice(0, 3))].filter(Boolean) as string[])].slice(0, 7),
       adverseSources: adverse.map((a) => ({ title: a.title, url: a.url })),
