@@ -6,7 +6,7 @@ import { cleanBrand, quoteFound, snippetsAround } from "./html";
 import { getSupplier, isAdverse, jobSources, researchHandlers, siteFacts, yearsSince, type Source } from "./research";
 import { getSettings } from "./settings";
 import { BrandIndex, normalizeBrand, type Match } from "./matching";
-import { emptyFacts, scoreBrand, scoreCredibility, supplierVerdict, type BrandFacts, type Evidence } from "./scoring";
+import { credibilityGaps, emptyFacts, scoreBrand, scoreCredibility, supplierVerdict, type BrandFacts, type Evidence } from "./scoring";
 import { countryName } from "./countries";
 import { brandCategory, supplierFit, wishlistSplit } from "./usfit";
 import { detectCountry } from "./country-detect";
@@ -204,7 +204,9 @@ export const screeningHandlers: Record<string, Handler> = {
     const reg = (st.registry ?? []) as { exact: boolean; status: string; country: string }[];
     const hq = st.profile?.headquarters ? countryName(st.profile.headquarters_country) : null;
     const conflict = !!(hq && s.country && hq !== countryName(s.country));
+    const gaps = credibilityGaps(ctx.job.limitations, st.site, !!st.searched);
     const cred = scoreCredibility({
+      unread: st.site?.reachable ? null : gaps[0],
       reachable: !!st.site?.reachable, https: !!st.site?.https, pages: st.site?.pages ?? 0, nameOnSite: f.nameOnSite, emailOnDomain: f.emailOnDomain, freeEmailOnly: f.freeEmailOnly, phone: !!f.phone, address: !!f.address,
       registry: !st.registry ? "unchecked" : reg.some((r) => r.exact && r.status === "ACTIVE" && (!s.country || countryName(r.country) === countryName(s.country))) ? "match" : reg.length ? "partial" : "none",
       domainYears: yearsSince(st.domain?.registered), foundedYear: f.founded?.year ?? null, independentHits: uniqueHosts.size, profileHits: [...uniqueHosts].filter((h) => /linkedin|bbb\.org|dnb\.com|bloomberg|crunchbase|opencorporates|zoominfo/i.test(h)).length,
@@ -232,13 +234,13 @@ export const screeningHandlers: Record<string, Handler> = {
       return { b, k, facts, res, firm: !!firm };
     });
     const fit = supplierFit(scored.map((x) => ({ name: x.b.name, facts: x.facts })), st.profile, country);
-    const v = supplierVerdict(scored.map((x) => ({ name: x.b.name, score: x.res.total, verdict: x.res.verdict })), cred.score, adverse.length, country, cfg, fit);
+    const v = supplierVerdict(scored.map((x) => ({ name: x.b.name, score: x.res.total, verdict: x.res.verdict })), cred.score, adverse.length, country, cfg, fit, !!st.site?.reachable, gaps);
     const split = wishlistSplit(scored.map((x) => ({ name: x.b.name, facts: x.facts, firm: x.firm, verdict: x.res.verdict })), country), names = (l: string[]) => l.slice(0, 12).join(", ") + (l.length > 12 ? ` and ${l.length - 12} more` : "");
     if (split?.buyable.length) v.explanation = `${v.explanation} ${v.verdict === "NO-GO" ? "Even so, it has" : "It has"} ${split.buyable.length} wishlist brand(s) whose category you can source from there: ${names(split.buyable.map((x) => x.name))}.`;
     if (st.site?.reachable && !st.searched) ctx.limit("Web search was not available, so independent reputation was not checked.");
     const parts = cred.parts;
     const report = {
-      explanation: v.explanation, rules: 5, usFit: fit, buyable: split?.buyable ?? [], avoid: split?.avoid ?? [],
+      explanation: v.explanation, rules: 7, usFit: fit, buyable: split?.buyable ?? [], avoid: split?.avoid ?? [],
       positives: [...parts.filter((p) => p.status === "positive").map((p) => `${p.label}: ${p.reason}`), ...(scored.filter((x) => x.res.verdict === "GO").length ? [`${scored.filter((x) => x.res.verdict === "GO").length} brand(s) scored GO.`] : [])],
       negatives: [...parts.filter((p) => p.status === "negative").map((p) => `${p.label}: ${p.reason}`), ...(["BLOCKED", "PARTIAL"].includes(fit.status) ? [`US selling fit: ${fit.summary}`] : []), ...conflicts],
       unverified: parts.filter((p) => p.status === "unverified").map((p) => `${p.label}: ${p.reason}`),

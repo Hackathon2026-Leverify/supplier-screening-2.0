@@ -144,31 +144,58 @@ export function withUsSelling<T extends { details: any; facts: any; country: str
   return { ...e, details: d };
 }
 
+/** The exact reason the supplier's website could not be read, taken from the limits noted during the scan. */
+export function unreadReason(limits: string[]): string {
+  const l = limits.join("\n"), down = l.match(/The website could not be reached \(([\s\S]*?)\)\. Upload/)?.[1];
+  if (/refused automated access/.test(l)) return "the website blocked our bot, so the app could not access it";
+  if (/robots\.txt does not allow bots to read the home page/.test(l)) return "the website's robots.txt file does not allow bots, so the app did not open it";
+  if (/website asks for a login/.test(l)) return "the website can only be read after a login, and the app does not sign in";
+  if (/No website was given/.test(l)) return "no website was given for this supplier";
+  if (/website address was not found/.test(l)) return "the website address was not found, so check the link";
+  if (/does not open a normal web page/.test(l)) return "the website address does not open a normal web page, so check the link";
+  if (!down) return "the website could not be read";
+  if (/429/.test(down)) return "the website limited our bot for sending too many requests (error 429)";
+  if (/returned 5\d\d/.test(down)) return `the website had a server problem during the scan (error ${down.match(/5\d\d/)![0]})`;
+  if (/certificate|self.signed|altname/i.test(down)) return `the website's security certificate has a problem${/expired/i.test(down) ? " (it has expired)" : ""}, so the app did not open it`;
+  if (/timeout|timed out|aborted/i.test(down)) return "the website took too long to answer";
+  if (/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(down)) return "the website address could not be found, so check the link";
+  return "the website did not accept the connection during the scan";
+}
+/** Why parts of the credibility score could not be checked. Empty when everything was checked. */
+export function credibilityGaps(limits: string[], site: { reachable?: boolean; pages?: number } | null | undefined, searched: boolean): string[] {
+  return [
+    !site?.reachable ? unreadReason(limits) : (site.pages ?? 0) <= 1 && limits.some((l) => /almost no readable text/.test(l)) && "the website's home page showed almost no text to the app, probably because it needs JavaScript",
+    !searched && "web search was not available, so reviews and reputation were not checked",
+  ].filter(Boolean) as string[];
+}
+const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+
 export type Signals = {
   reachable: boolean; https: boolean; pages: number; nameOnSite: boolean; emailOnDomain: boolean; freeEmailOnly: boolean; phone: boolean; address: boolean;
   registry: "match" | "partial" | "none" | "unchecked"; domainYears: number | null; foundedYear: number | null; independentHits: number; profileHits: number; adverseHits: number; searched: boolean;
-  documents: boolean; policies: boolean; countryConflict: boolean;
+  documents: boolean; policies: boolean; countryConflict: boolean; /** Why the website could not be read. */ unread?: string | null;
 };
 export function scoreCredibility(s: Signals): { score: number; parts: Part[] } {
   const p = (label: string, points: number, max: number, status: Status, reason: string): Part => ({ label, points: r1(points), max, status, reason });
   const years = Math.max(s.domainYears ?? 0, s.foundedYear ? new Date().getFullYear() - s.foundedYear : 0);
+  const unread = !s.reachable ? s.unread ?? "the website could not be read" : null, skipped = `Not checked, because ${unread}.`;
   const parts = [
     p("Website legitimacy", !s.reachable ? 0 : (s.https ? 0.5 : 0) + (s.pages >= 3 ? 0.4 : 0.2) + ((s.domainYears ?? 0) >= 2 ? 0.6 : 0), 1.5, !s.reachable ? "unverified" : (s.domainYears ?? 9) < 1 ? "negative" : s.https ? "positive" : "negative",
-      !s.reachable ? "The website could not be read." : `${s.https ? "Secure site" : "No HTTPS"}, ${s.pages} page(s) read${s.domainYears != null ? `, domain registered ${s.domainYears} year(s) ago` : ", domain age unknown"}. Design quality is not scored.`),
+      unread ? `Not scored. ${cap(unread)}.` : `${s.https ? "Secure site" : "No HTTPS"}, ${s.pages} page(s) read${s.domainYears != null ? `, domain registered ${s.domainYears} year(s) ago` : ", domain age unknown"}. Design quality is not scored.`),
     p("Identity consistency", (s.nameOnSite ? 0.7 : 0) + (s.emailOnDomain ? 0.4 : 0) + (s.registry === "match" ? 0.4 : 0) - (s.countryConflict ? 0.6 : 0) < 0 ? 0 : (s.nameOnSite ? 0.7 : 0) + (s.emailOnDomain ? 0.4 : 0) + (s.registry === "match" ? 0.4 : 0) - (s.countryConflict ? 0.6 : 0), 1.5, s.countryConflict ? "negative" : s.nameOnSite ? "positive" : "unverified",
-      s.countryConflict ? "The country entered differs from the country found in research." : s.nameOnSite ? "The company name appears on its own website." : "The company name was not found on the website."),
+      s.countryConflict ? "The country entered differs from the country found in research." : s.nameOnSite ? "The company name appears on its own website." : unread ? skipped : "The company name was not found on the website."),
     p("Public business presence", s.registry === "match" ? 1.5 : Math.min(1, (s.registry === "partial" ? 0.4 : 0) + s.profileHits * 0.3 + s.independentHits * 0.1), 1.5, s.registry === "match" ? "positive" : s.independentHits ? "positive" : "unverified",
       s.registry === "match" ? "An active legal entity record matches the name." : s.searched ? `${s.independentHits} independent page(s) mention the company. No registry record was confirmed.` : "No registry match, and web search was not available."),
     p("Contact information", (s.emailOnDomain ? 0.5 : 0) + (s.phone ? 0.4 : 0) + (s.address ? 0.6 : 0), 1.5, s.freeEmailOnly ? "negative" : s.phone && s.address ? "positive" : "unverified",
-      s.freeEmailOnly ? "Only a free email address was found." : `Found: ${[s.emailOnDomain && "company email", s.phone && "phone", s.address && "address"].filter(Boolean).join(", ") || "none"}.`),
+      s.freeEmailOnly ? "Only a free email address was found." : unread && !s.emailOnDomain && !s.phone && !s.address ? skipped : `Found: ${[s.emailOnDomain && "company email", s.phone && "phone", s.address && "address"].filter(Boolean).join(", ") || "none"}.`),
     p("Company history", years >= 10 ? 1.3 : years >= 5 ? 1 : years >= 2 ? 0.6 : 0.1, 1.3, years >= 5 ? "positive" : years ? "unverified" : "unverified", years ? `About ${years} year(s) of history indicated by the domain record or the company's own statement.` : "No history evidence found."),
     p("Independent reputation", !s.searched ? 0 : s.adverseHits ? 0 : Math.min(1.5, 0.5 + s.independentHits * 0.2), 1.5, s.adverseHits ? "negative" : s.independentHits >= 3 ? "positive" : "unverified",
       !s.searched ? "Web search was not available, so reputation is unknown." : s.adverseHits ? `${s.adverseHits} page(s) mention complaints or fraud together with this name. Review them manually.` : `No complaints in the pages found, from ${s.independentHits} independent mention(s).`),
-    p("Available documentation", (s.documents ? 0.7 : 0) + (s.policies ? 0.5 : 0), 1.2, s.documents || s.policies ? "positive" : "unverified", s.documents || s.policies ? `Found: ${[s.documents && "catalogue or brand list", s.policies && "terms or policies"].filter(Boolean).join(", ")}.` : "No catalogue, terms or policies found."),
+    p("Available documentation", (s.documents ? 0.7 : 0) + (s.policies ? 0.5 : 0), 1.2, s.documents || s.policies ? "positive" : "unverified", s.documents || s.policies ? `Found: ${[s.documents && "catalogue or brand list", s.policies && "terms or policies"].filter(Boolean).join(", ")}.` : unread ? skipped : "No catalogue, terms or policies found."),
   ];
   return { score: r1(parts.reduce((a, b) => a + b.points, 0)), parts };
 }
-export function supplierVerdict(brands: { score: number; verdict: Verdict; name: string }[], credibility: number, adverse: number, country: string | null, t: Pick<AppSettings, "goThreshold" | "conditionalThreshold">, fit?: SupplierFit) {
+export function supplierVerdict(brands: { score: number; verdict: Verdict; name: string }[], credibility: number, adverse: number, country: string | null, t: Pick<AppSettings, "goThreshold" | "conditionalThreshold">, fit?: SupplierFit, siteRead = true, gaps: string[] = []) {
   const top = [...brands].sort((a, b) => b.score - a.score).slice(0, 10);
   const avg = top.length ? top.reduce((s, b) => s + b.score, 0) / top.length : 0;
   const score = r1(top.length ? avg * 0.7 + credibility * 3 : credibility * 3);
@@ -178,9 +205,12 @@ export function supplierVerdict(brands: { score: number; verdict: Verdict; name:
   else if (fit?.status === "BLOCKED") { verdict = "NO-GO"; explanation = `Not suitable for Amazon US. ${fit.summary}${brands.length ? "" : " No brands could be confirmed, so this is based on what the supplier says it sells."}`; }
   else if (!brands.length) { verdict = "CONDITIONAL"; explanation = "No brands could be confirmed, so the portfolio cannot be judged. Add a brand list or catalogue and scan again."; }
   else if (brands.every((b) => b.verdict === "NO-GO")) { verdict = "NO-GO"; explanation = `None of the ${brands.length} brands reached the minimum score.`; }
-  else if (credibility < 3 && adverse > 0) { verdict = "NO-GO"; explanation = `Credibility is ${credibility}/10 and public complaints were found.`; }
+  // An unread website loses its credibility points only because nothing could be checked, so a low score proves nothing there.
+  else if (siteRead && credibility < 3 && adverse > 0) { verdict = "NO-GO"; explanation = `Credibility is ${credibility}/10 and public complaints were found.`; }
   else if (score < t.conditionalThreshold) { verdict = "NO-GO"; explanation = `The overall score is ${score}/100, below the ${t.conditionalThreshold}-point minimum. This reflects low fit or missing evidence, not proof of a problem.`; }
   else if (score >= t.goThreshold && credibility >= 6 && go) { verdict = "GO"; explanation = `${go} brand(s) scored GO and credibility is ${credibility}/10.`; }
   else { verdict = "CONDITIONAL"; explanation = `${go} of ${brands.length} brands scored GO and credibility is ${credibility}/10. Resolve the open points first.`; }
+  if (gaps.length) explanation += ` The credibility score of ${credibility}/10 is not complete because ${gaps.join(". Also, ")}.${siteRead ? "" : " So its company identity and contact details could not be checked on the site."}`;
+  if (!siteRead && adverse && verdict === "CONDITIONAL") explanation += ` ${adverse} page(s) mention complaints, so read them before you order.`;
   return { score, verdict, explanation: `${explanation} ${top.length ? `The overall score is 70% the average of the top ${top.length} brand(s) and 30% credibility.` : "The overall score counts credibility only."}` };
 }

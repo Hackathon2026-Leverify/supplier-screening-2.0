@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compareBrands, distance, BrandIndex, normalizeBrand, tokens } from "@/lib/matching";
-import { emptyFacts, scoreBrand, scoreCredibility, supplierVerdict, type BrandInput } from "@/lib/scoring";
+import { credibilityGaps, emptyFacts, scoreBrand, scoreCredibility, supplierVerdict, unreadReason, type BrandInput } from "@/lib/scoring";
 import { CHECKS, guardCheck, validationVerdict, type CheckStatus } from "@/lib/checks";
 import { checkUrl, isPublicIp, robotsAllows, normalizeWebsite } from "@/lib/net";
 import { brandsFromPage, flatten, parseHtml, quoteFound } from "@/lib/html";
@@ -141,6 +141,25 @@ it("does not mistake directory small print for a complaint", () => {
   expect(isAdverse({ title: "Acme", content: "File a Complaint. Leave a Review." })).toBe(false);
   expect(isAdverse({ title: "Acme", content: bbb + " 14 complaints closed in the last 3 years." })).toBe(true);
   expect(isAdverse({ title: "Acme sued by distributor", content: bbb })).toBe(true);
+  expect(isAdverse({ title: "File a Complaint against Acme | Better Business Bureau", content: "# File a Complaint against Acme ## Does your complaint qualify?" })).toBe(false);
+  const help = { title: "Acme Customer Service Phone Number", content: "How can I be sure these phone numbers are not scams or fraud lines? Contact information is not verified." };
+  expect(isAdverse(help)).toBe(false); expect(isAdverse({ ...help, content: help.content + " Acme never delivered my order." })).toBe(true);
+});
+it("does not reject a supplier because its website blocked the app", () => {
+  const b = [{ name: "Milwaukee", score: 65, verdict: "CONDITIONAL" as const }], v = (read: boolean, cred = 2.3, score = 65) => supplierVerdict([{ ...b[0], score }], cred, 7, "United States", { goThreshold: 70, conditionalThreshold: 40 } as any, undefined, read, read ? [] : credibilityGaps(["The website refused automated access. This limit is respected."], { reachable: false }, true));
+  expect(v(false).verdict).toBe("CONDITIONAL"); expect(v(false).explanation).toContain("7 page(s) mention complaints");
+  expect(v(false).explanation).toContain("The credibility score of 2.3/10 is not complete because the website blocked our bot, so the app could not access it.");
+  expect(v(true).verdict).toBe("NO-GO"); expect(v(false, 2.3, 20).verdict).toBe("NO-GO"); expect(v(true, 7).explanation).not.toContain("not complete");
+});
+it("names the exact reason a website could not be read", () => {
+  const down = (c: string) => unreadReason([`The website could not be reached (${c}). Upload a catalogue or paste the brand list to continue without the website.`]);
+  expect(down("The website returned 429")).toContain("429"); expect(down("The website returned 503")).toContain("server problem"); expect(down("certificate has expired")).toContain("expired");
+  expect(down("Connect Timeout Error (attempted address: a.com:443, timeout: 10000ms)")).toContain("too long"); expect(down("getaddrinfo ENOTFOUND a.com")).toContain("check the link");
+  expect(down("Client network socket disconnected before secure TLS connection was established")).toContain("did not accept");
+  expect(unreadReason(["The website asks for a login. It was not bypassed."])).toContain("login"); expect(unreadReason(["No website was given."])).toContain("no website");
+  expect(credibilityGaps([], { reachable: true, pages: 5 }, true)).toEqual([]); expect(credibilityGaps([], { reachable: true, pages: 5 }, false)[0]).toContain("web search");
+  const c = scoreCredibility({ reachable: false, unread: "the website blocked our bot", https: false, pages: 0, nameOnSite: false, emailOnDomain: false, freeEmailOnly: false, phone: false, address: false, registry: "none", domainYears: 20, foundedYear: null, independentHits: 5, profileHits: 0, adverseHits: 0, searched: true, documents: false, policies: false, countryConflict: false });
+  expect(c.parts.filter((p) => p.reason.includes("blocked our bot")).length).toBe(4);
 });
 it("answers every part of a question without AI", () => {
   expect(routes("Which suppliers have the highest credibility scores, and what are their main risks?").map(([x]) => x)).toEqual(["search_suppliers", "risk_overview"]);

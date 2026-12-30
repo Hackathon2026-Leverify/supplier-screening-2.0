@@ -198,7 +198,7 @@ The verdict is decided in this order:
 
 1. **NO-GO** if the country is under a US embargo, or the supplier fails the US selling rules.
 2. **CONDITIONAL** if no brands were found.
-3. **NO-GO** if every brand is NO-GO, if credibility is below 3 and complaints were found, or if the overall score is below 40.
+3. **NO-GO** if every brand is NO-GO, if the website was read, credibility is below 3 and complaints were found, or if the overall score is below 40. When the website blocks the app, low credibility only shows that little could be checked, so it does not make a supplier NO-GO. The report then gives the exact reason the score is not complete, such as a website that blocked the bot, asks for a login, has an expired certificate or did not answer.
 4. **GO** if the overall score is 70 or more, credibility is 6 or more, and at least one brand is GO.
 5. **CONDITIONAL** in every other case.
 

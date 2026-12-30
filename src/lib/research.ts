@@ -33,9 +33,11 @@ export function identifies(hit: Hit, s: Pick<Supplier, "name" | "domain">) {
 export const ADVERSE = /\b(scam|fraud(ulent)?|counterfeit|fake products?|lawsuit|sued|ripoff|rip-off|complaints?|never (received|delivered)|beware|warning letter|indict\w*|convicted)\b/i;
 const NEGATED = /\b(no|not a|zero|without|0)\s+(\w+\s+){0,2}(scams?|frauds?|complaints?|lawsuits?)\b/i;
 /** Standard wording that directories such as BBB print on every profile, and links that invite complaints. It says nothing about the company. */
-const BOILERPLATE = /(?:when considering complaint information|(?:please )?note that the nature of complaints|the nature of complaints and)[^.]*\.?|\b(?:file|submit|leave|make|start) (?:a|your) (?:complaint|review)(?: or (?:a )?(?:complaint|review))?\b|\bcomplaints? (?:process|department|procedure|policy|form)\b/gi;
+const BOILERPLATE = /\bfile a complaint against\b|does your complaint qualify\??|how can i be sure these phone numbers are not scams or fraud lines\??|(?:when considering complaint information|(?:please )?note that the nature of complaints|the nature of complaints and)[^.]*\.?|\b(?:file|submit|leave|make|start) (?:a|your) (?:complaint|review)(?: or (?:a )?(?:complaint|review))?\b|\bcomplaints? (?:process|department|procedure|policy|form)\b/gi;
 export const withoutBoilerplate = (h: { title?: string | null; content: string }) => `${h.title ?? ""}. ${h.content}`.replace(BOILERPLATE, " ");
-export const isAdverse = (h: { title?: string | null; content: string }) => ADVERSE.test(withoutBoilerplate(h).replace(new RegExp(NEGATED, "gi"), " "));
+/** Blank complaint forms and contact pages exist for every company, whether or not anyone complained. */
+const BLANK_PAGE = /\/file-a-complaint\/|pissedconsumer\.com\/.*customer-service\.html/i;
+export const isAdverse = (h: { title?: string | null; content: string; url?: string }) => !BLANK_PAGE.test(h.url ?? "") && ADVERSE.test(withoutBoilerplate(h).replace(new RegExp(NEGATED, "gi"), " "));
 
 /** Block pages often arrive as a normal 200 response after a redirect. */
 export const isRefusal = (url: string, title: string, text: string) => /access-?_?denied|forbidden|captcha|\/blocked|challenge/i.test(new URL(url).pathname) || /^(access denied|forbidden|403\b|just a moment|attention required|are you (a )?(human|robot)|security check|pardon our interruption)/i.test(title.trim()) || (text.length < 1500 && /verify (that )?you are (a )?human|unusual traffic|enable javascript and cookies to continue|you don.t have permission to access/i.test(text));
@@ -84,7 +86,13 @@ export const researchHandlers: Record<string, Handler> = {
       const cause = (e as any).cause?.message ?? (e as Error).message;
       ctx.limit(`The website could not be reached (${cause}). ${manual}`); return;
     }
-    if (!got?.page) { ctx.limit(got ? `The website refused automated access. This limit is respected. ${manual}` : manual); return; }
+    if (!got?.page) {
+      ctx.limit(!got ? `The site's robots.txt does not allow bots to read the home page. This limit is respected. ${manual}`
+        : got.status === 404 || got.status === 410 ? `The website address was not found (error ${got.status}). Check the link with Edit, then scan again. ${manual}`
+        : got.status === 200 ? `The website address does not open a normal web page. Check the link with Edit, then scan again. ${manual}`
+        : `The website refused automated access. This limit is respected. ${manual}`);
+      return;
+    }
     if (got.page.blocked) { ctx.limit(`The website asks for a login. It was not bypassed. ${manual}`); return; }
     if (got.page.text.length < 250) ctx.limit(`The home page has almost no readable text and may need JavaScript. ${manual}`);
     await storePage(ctx, got.url, got.page);
