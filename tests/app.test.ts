@@ -96,6 +96,13 @@ describe("files", () => {
     expect((await readCatalogue(new File(["Price list 2026,,\nSKU,Brand,Cost\n1,Bosch,2\n2,Bosch,3\n3,Makita,4"], "c.csv"))).brands).toEqual([{ name: "Bosch", count: 2 }, { name: "Makita", count: 1 }]);
     expect((await readCatalogue(new File(["Bosch\nMakita"], "c.txt"))).brands.length).toBe(2); await expect(readTable(new File(["x"], "a.xls"))).rejects.toThrow(/xlsx/); await expect(readTable(new File(["x"], "a.xlsx"))).rejects.toThrow(/valid/);
   });
+  it("lists the matched brand names for each supplier, high priority first", async () => {
+    const s = (await one("insert into suppliers(name) values('Match Export Ltd') returning id"))!.id; await query("insert into suppliers(name) values('No Match Ltd')");
+    const add = async (name: string, priority: string, status: string, found = name) => { const w = (await one("insert into wanted_brands(name,normalized,priority) values($1,$2,$3) on conflict do nothing returning id", [name, name.toLowerCase(), priority])) ?? (await one("select id from wanted_brands where name=$1", [name])), b = await one("insert into supplier_brands(supplier_id,name,normalized,origin) values($1,$2,$3,'manual') returning id", [s, found, found.toLowerCase()]); await query("insert into brand_matches(wanted_brand_id,supplier_brand_id,match_type,confidence,status) values($1,$2,'EXACT',100,$3)", [w!.id, b!.id, status]); };
+    await add("Zexport Low", "Low", "CONFIRMED"); await add("Zexport High", "High", "CONFIRMED"); await add("Zexport High", "High", "CONFIRMED", "Zexport High Inc"); await add("Zexport Unsure", "High", "NEEDS_REVIEW"); await add("Zexport No", "High", "REJECTED");
+    const t = (await tables(null, "suppliers", {}))![0], at = (n: string) => t.rows.find((r) => r[0] === n)![t.columns.indexOf("Matched brands")]; expect(at("Match Export Ltd")).toBe("Zexport High, Zexport Low"); expect(at("No Match Ltd")).toBe(""); for (const r of t.rows) expect(r.length).toBe(t.columns.length);
+    await query("delete from suppliers where name in ('Match Export Ltd','No Match Ltd')"); await query("delete from wanted_brands where name like 'Zexport%'");
+  });
   it("exports CSV, Excel and PDF that open again", async () => {
     await as("viewer"); await query("insert into wanted_brands(name,normalized,priority) values('=1+1','x','High')");
     const csv = toCsv((await tables(null, "wishlist", {}))!); expect(csv).toContain("'=1+1");
